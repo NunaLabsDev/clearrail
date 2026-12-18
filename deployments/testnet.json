@@ -1,0 +1,15 @@
+{
+  "network": "testnet",
+  "network_passphrase": "Test SDF Network ; September 2015",
+  "rpc_url": "https://soroban-testnet.stellar.org",
+  "contract_id": "CASVBBG4FSQXM6QO3OMYODIU2CNNKNEQNYMIQGURLUCPSPU46WSYTL2F",
+  "admin": "GBGBSLTM342YP3ABDVNT4VZD3CG7XDHY4WTURST2M2ZTHDUCGZEAWNPJ",
+  "local_domain": 27,
+  "max_relayer_fee_bps": 25,
+  "cctp_v2_contracts": {
+    "message_transmitter": "CBJ6MTCKKZG73PMDZCJMSFRD7DQEMI4FKDH7CGDSV4W6FHCRBCQAVVJY",
+    "token_messenger_minter": "CDNG7HXAPBWICI2E3AUBP3YZWZELJLYSB6F5CC7WLDTLTHVM74SLRTHP",
+    "usdc_sac": "CBIELTK6YBZJU5UP2WWQEUCYKLPU6AUNZ2BQ4WWFEIE3USCIHMXQDAMA",
+    "iris_sandbox_api": "https://iris-api-sandbox.circle.com/v2/messages"
+  }
+}

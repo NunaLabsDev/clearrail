@@ -1,0 +1,21 @@
+import { z } from "zod";
+
+const EnvSchema = z.object({
+  VITE_RPC_URL: z.string().url(),
+  VITE_NETWORK_PASSPHRASE: z.string().min(10),
+  VITE_CONTRACT_ID: z.string().regex(/^C[A-Z2-7]{55}$/, "Must be a valid Soroban C... contract ID"),
+  VITE_SIM_SOURCE: z.string().regex(/^G[A-Z2-7]{55}$/, "Must be a valid Stellar G... public key"),
+  VITE_IRIS_API_URL: z.string().url(),
+});
+
+export type AppEnv = z.infer<typeof EnvSchema>;
+
+export function loadEnv(): AppEnv {
+  return EnvSchema.parse({
+    VITE_RPC_URL: import.meta.env.VITE_RPC_URL,
+    VITE_NETWORK_PASSPHRASE: import.meta.env.VITE_NETWORK_PASSPHRASE,
+    VITE_CONTRACT_ID: import.meta.env.VITE_CONTRACT_ID,
+    VITE_SIM_SOURCE: import.meta.env.VITE_SIM_SOURCE,
+    VITE_IRIS_API_URL: import.meta.env.VITE_IRIS_API_URL,
+  });
+}
