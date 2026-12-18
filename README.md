@@ -43,6 +43,7 @@ Circle CCTP V2 is live on Stellar (`Domain 27`), eliminating wrapped-token bridg
 | **Native Testnet USDC SAC** | `CBIELTK6YBZJU5UP2WWQEUCYKLPU6AUNZ2BQ4WWFEIE3USCIHMXQDAMA` |
 | **Local CCTP Domain** | `27` (Stellar) · Max Relayer Cap: `25 bps` (`0.25%`) |
 | **Live Web App & IRIS Tracker** | `https://clearrail.pages.dev` *(strict CSP, zero `'unsafe-inline'`, CAP-84 `W...` builder, MetaMask Base Sepolia burn, `/api/relay` + Testnet relayer fallback)* |
+| **Verified Live `bridge_out` Tx (Domain 27 → 6)** | [`6833ef81...e41a`](https://stellar.expert/explorer/testnet/tx/6833ef818504f7254899a0dc9c01354fb8a8b1e9d7a5e79997211d87cc5ae41a) · **1.0000000 USDC** → `1000000` (6-dec) · [IRIS V2 Sandbox: `status: complete`](https://iris-api-sandbox.circle.com/v2/messages/27?transactionHash=6833ef818504f7254899a0dc9c01354fb8a8b1e9d7a5e79997211d87cc5ae41a) (`eventNonce: 0x3caef017...ffbb`) |
 | **Stellar Lab Explorer** | `https://lab.stellar.org/r/testnet/contract/CBHAWPCQ5464HSE33MWMQYPLJ2T7T5L3HEQ4S5IXQFFQ33PIST2LGZRK` |
 
 *(Legacy v0.1.0 contract `CASVBBG4FSQXM6QO3OMYODIU2CNNKNEQNYMIQGURLUCPSPU46WSYTL2F` remains on Testnet; [`deployments/testnet.json`](deployments/testnet.json) tracks v0.2.0.)*
@@ -83,8 +84,9 @@ pnpm dev
   - `#![no_std]` Soroban Protocol 30 workspace (`clearrail` + `clearrail-demo-vault`, `soroban-sdk = "=30.0.0"`, `overflow-checks = true`, `Persistent` TTL extensions).
   - Unit tests covering CAP-84 `W...` muxed contract delivery, `Split` `ClaimableCredit` escrow + `claim_credit` + `rescue_unallocated`, `deposit_for_burn` vs `deposit_for_burn_with_hook` branching, version/recipient/caller checks, healthy & reverting vaults, tampered-hook rejection, dust guard, plus **768 `proptest` cases**.
   - Zero-backend React/Vite dashboard with exact `BigInt` parsing, lowercase EVM IRIS lookup, CAP-84 `W...` generator, MetaMask Base Sepolia burn helper, Cloudflare Pages `/api/relay` + ephemeral Testnet relayer fallback, and outbound `bridge_out` dust-guard checker.
+  - Live **Stellar Testnet → Base Sepolia (`Domain 27 → 6`)** `ClearRailRouter.bridge_out` burn verified on-chain ([`6833ef81...e41a`](https://stellar.expert/explorer/testnet/tx/6833ef818504f7254899a0dc9c01354fb8a8b1e9d7a5e79997211d87cc5ae41a), `1.0000000 USDC` → `1000000` 6-dec, `total_bridge_outs: 1`) and attested by [Circle IRIS V2 Sandbox (`status: complete`)](https://iris-api-sandbox.circle.com/v2/messages/27?transactionHash=6833ef818504f7254899a0dc9c01354fb8a8b1e9d7a5e79997211d87cc5ae41a).
 - **Pending / Post-Hackathon Roadmap:**
-  - Execute 1 live attested Base Sepolia → Circle IRIS V2 → Stellar Testnet `execute_landing` + 1 `bridge_out` transaction with Circle Testnet faucet USDC to record non-zero `get_stats()` tx hashes.
+  - Execute 1 live attested Base Sepolia EVM → Circle IRIS V2 → Stellar Testnet `execute_landing` transaction with Circle Base Sepolia faucet USDC to complete bidirectional `get_stats()` proof (`total_landings >= 1`).
   - Hosted standalone Cloudflare Worker relayer, LayerZero V2 (`USDT0`) adapter, external audit & Mainnet deployment.
 
 ## License

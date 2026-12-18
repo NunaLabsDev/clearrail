@@ -16,5 +16,20 @@
     "token_messenger_minter": "CDNG7HXAPBWICI2E3AUBP3YZWZELJLYSB6F5CC7WLDTLTHVM74SLRTHP",
     "usdc_sac": "CBIELTK6YBZJU5UP2WWQEUCYKLPU6AUNZ2BQ4WWFEIE3USCIHMXQDAMA",
     "iris_sandbox_api": "https://iris-api-sandbox.circle.com/v2/messages"
+  },
+  "verified_transactions": {
+    "bridge_out_testnet_to_base_sepolia": {
+      "tx_hash": "6833ef818504f7254899a0dc9c01354fb8a8b1e9d7a5e79997211d87cc5ae41a",
+      "acquire_usdc_tx_hash": "a985fc63dd97f2cfa277bc7899aab8d868e9c915d8429335f3690f86056493cf",
+      "source_domain": 27,
+      "destination_domain": 6,
+      "amount_stroops_7": "10000000",
+      "amount_atomic_6": "1000000",
+      "max_fee_stroops_7": "100000",
+      "event_nonce": "0x3caef017addff4a43e54591da256995a40004b25ae86c996500f812873c0ffbb",
+      "iris_status": "complete",
+      "iris_url": "https://iris-api-sandbox.circle.com/v2/messages/27?transactionHash=6833ef818504f7254899a0dc9c01354fb8a8b1e9d7a5e79997211d87cc5ae41a",
+      "explorer_url": "https://stellar.expert/explorer/testnet/tx/6833ef818504f7254899a0dc9c01354fb8a8b1e9d7a5e79997211d87cc5ae41a"
+    }
   }
 }
