@@ -30,6 +30,38 @@
       "iris_status": "complete",
       "iris_url": "https://iris-api-sandbox.circle.com/v2/messages/27?transactionHash=6833ef818504f7254899a0dc9c01354fb8a8b1e9d7a5e79997211d87cc5ae41a",
       "explorer_url": "https://stellar.expert/explorer/testnet/tx/6833ef818504f7254899a0dc9c01354fb8a8b1e9d7a5e79997211d87cc5ae41a"
+    },
+    "execute_landing_eth_sepolia_to_testnet": {
+      "stellar_tx_hash": "7d2c55204b2e4ce04a1f272a9578e86a194f94d245f8a3de7478de91bb0451ec",
+      "eth_sepolia_approve_tx_hash": "0x6790419aaa7ca4b780e3ff998e20593ea44d1427c4e0b51b7f4a8f1574175f3f",
+      "eth_sepolia_burn_tx_hash": "0xe052c38161764a2b767640822dd92f3a0ac519a3cae8605b0f1efcb4f3d3410d",
+      "source_wallet": "0xc51fA5828aB6E3e6cFb5568f6b0cD1450aDb5B91",
+      "source_domain": 0,
+      "destination_domain": 27,
+      "finality_threshold_executed": 1000,
+      "action": "VaultDeposit",
+      "vault_contract_id": "CCND5JXZKLNTPBHZQWGHESF2K2NDY2AKCZEXX4BIVS4Z7L6Q7RUN6ZT5",
+      "recipient": "GBGBSLTM342YP3ABDVNT4VZD3CG7XDHY4WTURST2M2ZTHDUCGZEAWNPJ",
+      "hook_commitment_crv1": "0x43525631cabbb4ba3a24f9a923a4519a980f3fd35b881bdbe2a9d29775f4403a71badc63",
+      "memo_id": 20261219,
+      "event_nonce": "0x39afbdcef8553785204b7d219957c80fe335af603666fd1a05b218b77226e289",
+      "burned_atomic_6": "5000000",
+      "circle_fee_stroops_7": "5000",
+      "minted_stroops_7": "49995000",
+      "relayer_fee_stroops_7": "50000",
+      "net_vault_deposited_stroops_7": "49945000",
+      "fallback_used": false,
+      "iris_status": "complete",
+      "iris_url": "https://iris-api-sandbox.circle.com/v2/messages/0?transactionHash=0xe052c38161764a2b767640822dd92f3a0ac519a3cae8605b0f1efcb4f3d3410d",
+      "eth_explorer_url": "https://sepolia.etherscan.io/tx/0xe052c38161764a2b767640822dd92f3a0ac519a3cae8605b0f1efcb4f3d3410d",
+      "stellar_explorer_url": "https://stellar.expert/explorer/testnet/tx/7d2c55204b2e4ce04a1f272a9578e86a194f94d245f8a3de7478de91bb0451ec"
     }
+  },
+  "verified_stats_snapshot": {
+    "total_landings": 1,
+    "total_volume_in": "49995000",
+    "total_bridge_outs": 1,
+    "total_volume_out": "10000000",
+    "demo_vault_balance_of_admin": "49945000"
   }
 }
