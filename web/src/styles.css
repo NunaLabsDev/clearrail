@@ -97,6 +97,38 @@ h3 {
   border-radius: 999px;
 }
 
+.pill-danger {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--danger);
+  background: rgba(241, 90, 36, 0.15);
+  border: 1px solid rgba(241, 90, 36, 0.35);
+  padding: 7px 12px;
+  border-radius: 999px;
+}
+
+.flex-1 {
+  flex: 1;
+}
+
+.spaced-top {
+  margin-top: 12px;
+}
+
+.inline-link {
+  color: var(--gold);
+  font-family: ui-monospace, SFMono-Regular, monospace;
+}
+
+.alert-ok {
+  margin-top: 12px;
+  padding: 12px 14px;
+  border-radius: 12px;
+  background: rgba(43, 213, 118, 0.14);
+  border: 1px solid rgba(43, 213, 118, 0.35);
+  font-size: 13px;
+}
+
 .grid {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));

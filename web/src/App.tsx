@@ -1,14 +1,20 @@
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { loadEnv } from "./env";
 import {
   type ActionKind,
   type IrisMessageStatus,
   type LandingPreviewView,
   type RouterConfigView,
+  type RouterStatsView,
+  burnOnBaseSepoliaMetaMask,
   checkIrisAttestation,
   contractIdToBytes32Hex,
+  encodeMuxedContractId,
+  executeZeroXlmLandingTestnet,
   fetchRouterConfig,
+  fetchRouterStats,
   formatUsdc7,
+  parseUsdcToStroops,
   simulateLandingOnChain,
 } from "./clearrail";
 
@@ -27,6 +33,7 @@ export function App() {
   );
 
   const [config, setConfig] = useState<RouterConfigView | null>(null);
+  const [stats, setStats] = useState<RouterStatsView | null>(null);
   const [sourceDomain, setSourceDomain] = useState(6);
   const [amountUsdc, setAmountUsdc] = useState("100");
   const [recipient, setRecipient] = useState(env.VITE_SIM_SOURCE);
@@ -35,38 +42,63 @@ export function App() {
     "GDOM2NU6JX2JYZ3PUUOYIKHK3CJEWXJNVZ6ZUWJMSLQWCLBBGRHCRIEH",
   );
   const [splitPrimaryBps, setSplitPrimaryBps] = useState("9500");
-  const [vaultAddress, setVaultAddress] = useState(env.VITE_CONTRACT_ID);
+  const [vaultAddress, setVaultAddress] = useState(env.VITE_DEMO_VAULT_ID);
   const [maxRelayerFee, setMaxRelayerFee] = useState("0.50");
-  const [requestedFee, setRequestedFee] = useState("0.40");
+  const [requestedFee, setRequestedFee] = useState("0.25");
   const [memoId, setMemoId] = useState("20261218");
 
   const [preview, setPreview] = useState<LandingPreviewView | null>(null);
   const [loading, setLoading] = useState(false);
+  const [burnLoading, setBurnLoading] = useState(false);
+  const [burnTxHash, setBurnTxHash] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   const [irisTxHash, setIrisTxHash] = useState("");
   const [irisStatus, setIrisStatus] = useState<IrisMessageStatus | null>(null);
   const [irisLoading, setIrisLoading] = useState(false);
+  const [landingLoading, setLandingLoading] = useState(false);
+  const [landingResult, setLandingResult] = useState<{ hash: string; via: string } | null>(null);
+
+  const [bridgeOutInput, setBridgeOutInput] = useState("25.0000000");
+
+  const refreshMeta = useCallback(async () => {
+    try {
+      const [cfg, st] = await Promise.all([fetchRouterConfig(env), fetchRouterStats(env)]);
+      setConfig(cfg);
+      setStats(st);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Failed to load router telemetry");
+    }
+  }, [env]);
 
   useEffect(() => {
-    void (async () => {
-      try {
-        const cfg = await fetchRouterConfig(env);
-        setConfig(cfg);
-      } catch (e) {
-        setError(e instanceof Error ? e.message : "Failed to load router config");
-      }
-    })();
-  }, [env]);
+    void refreshMeta();
+  }, [refreshMeta]);
+
+  const bridgeOutCheck = useMemo(() => {
+    try {
+      const stroops = parseUsdcToStroops(bridgeOutInput);
+      const valid = stroops > 0n && stroops % 10n === 0n;
+      const dust = stroops % 10n;
+      return { valid, stroops, dust, err: null as string | null };
+    } catch (e) {
+      return {
+        valid: false,
+        stroops: 0n,
+        dust: 0n,
+        err: e instanceof Error ? e.message : "Invalid amount",
+      };
+    }
+  }, [bridgeOutInput]);
 
   async function handleSimulate() {
     setLoading(true);
     setError(null);
     try {
       const res = await simulateLandingOnChain(env, {
-        grossAmountUsdc: Number.parseFloat(amountUsdc) || 100,
-        requestedRelayerFeeUsdc: Number.parseFloat(requestedFee) || 0,
-        maxRelayerFeeUsdc: Number.parseFloat(maxRelayerFee) || 0,
+        grossAmountUsdc: amountUsdc,
+        requestedRelayerFeeUsdc: requestedFee,
+        maxRelayerFeeUsdc: maxRelayerFee,
         recipient: recipient.trim(),
         action,
         splitTreasury: splitTreasury.trim(),
@@ -82,10 +114,43 @@ export function App() {
     }
   }
 
+  function handleUseMuxedW() {
+    try {
+      const mId = BigInt(memoId.trim() || "20261218");
+      const wAddr = encodeMuxedContractId(env.VITE_DEMO_VAULT_ID, mId);
+      setRecipient(wAddr);
+      setAction("Direct");
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Failed to derive CAP-84 W... address");
+    }
+  }
+
+  async function handleBaseSepoliaBurn() {
+    if (!preview) return;
+    setBurnLoading(true);
+    setError(null);
+    setBurnTxHash(null);
+    try {
+      const { burnTxHash: tx } = await burnOnBaseSepoliaMetaMask({
+        amountUsdc,
+        routerBytes32Hex: routerBytes32,
+        hookCommitmentHex: preview.hookCommitmentHex as `0x${string}`,
+      });
+      setBurnTxHash(tx);
+      setSourceDomain(6);
+      setIrisTxHash(tx);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Base Sepolia burn failed");
+    } finally {
+      setBurnLoading(false);
+    }
+  }
+
   async function handleIrisCheck() {
     if (!irisTxHash.trim()) return;
     setIrisLoading(true);
     setError(null);
+    setLandingResult(null);
     try {
       const st = await checkIrisAttestation(env, sourceDomain, irisTxHash);
       setIrisStatus(st);
@@ -96,16 +161,44 @@ export function App() {
     }
   }
 
+  async function handleExecuteZeroXlmLanding() {
+    if (!irisStatus?.message || !irisStatus?.attestation) return;
+    setLandingLoading(true);
+    setError(null);
+    try {
+      const res = await executeZeroXlmLandingTestnet(env, {
+        messageHex: irisStatus.message,
+        attestationHex: irisStatus.attestation,
+        requestedFeeUsdc: requestedFee,
+        hook: {
+          recipient: recipient.trim(),
+          action,
+          splitTreasury: splitTreasury.trim(),
+          splitPrimaryBps: Number.parseInt(splitPrimaryBps, 10) || 9500,
+          vaultAddress: vaultAddress.trim(),
+          maxRelayerFee: parseUsdcToStroops(maxRelayerFee),
+          memoId: BigInt(memoId.trim() || "0"),
+        },
+      });
+      setLandingResult(res);
+      await refreshMeta();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Zero-XLM landing execution failed");
+    } finally {
+      setLandingLoading(false);
+    }
+  }
+
   return (
     <div className="shell">
       <header className="hero">
-        <div className="badge">CIRCLE CCTP V2 · DOMAIN 27 · ZERO-XLM LANDING ROUTER</div>
+        <div className="badge">CIRCLE CCTP V2 · DOMAIN 27 · v0.2.0 CAP-84 MUXED ROUTER</div>
         <h1>ClearRail</h1>
         <p className="subtitle">
           Composable cross-chain USDC onboarding from <strong>Base, Ethereum, Arbitrum &amp; Solana</strong>{" "}
-          into <strong>Stellar Protocol 30</strong>. Uses 36-byte <code>CRV1</code> SHA-256 hook
-          commitments for gasless zero-XLM landing, atomic payment splits, and fail-safe Soroban
-          vault deposits.
+          into <strong>Stellar Protocol 30</strong>. Features 36-byte <code>CRV1</code> SHA-256 hook
+          commitments, native <strong>CAP-84 <code>W...</code>/<code>M...</code></strong> muxed routing,
+          fail-safe <code>ClaimableCredit</code> escrow, and outbound 7→6 decimal dust protection.
         </p>
         <div className="meta-row">
           <a
@@ -115,6 +208,14 @@ export function App() {
             rel="noreferrer"
           >
             Router: {env.VITE_CONTRACT_ID.slice(0, 10)}...{env.VITE_CONTRACT_ID.slice(-6)}
+          </a>
+          <a
+            className="pill-link"
+            href={`https://lab.stellar.org/r/testnet/contract/${env.VITE_DEMO_VAULT_ID}`}
+            target="_blank"
+            rel="noreferrer"
+          >
+            Demo Vault: {env.VITE_DEMO_VAULT_ID.slice(0, 8)}...{env.VITE_DEMO_VAULT_ID.slice(-6)}
           </a>
           {config && (
             <span className="pill-ok">
@@ -137,8 +238,12 @@ export function App() {
             <div className="mono">{config.tokenMessenger.slice(0, 14)}...{config.tokenMessenger.slice(-6)}</div>
           </div>
           <div className="card">
-            <div className="muted">Native Stellar USDC SAC</div>
-            <div className="mono">{config.usdcToken.slice(0, 14)}...{config.usdcToken.slice(-6)}</div>
+            <div className="muted">Live Router Telemetry</div>
+            <div className="mono">
+              {stats
+                ? `In: ${stats.totalLandings.toString()} · Out: ${stats.totalBridgeOuts.toString()} · Escrowed: ${formatUsdc7(stats.claimableTotal)}`
+                : "..."}
+            </div>
           </div>
         </section>
       )}
@@ -165,15 +270,15 @@ export function App() {
             </select>
           </label>
           <label>
-            Amount (USDC)
-            <input type="number" min="1" step="1" value={amountUsdc} onChange={(e) => setAmountUsdc(e.target.value)} />
+            Amount (USDC, exact BigInt 7-dec)
+            <input type="text" value={amountUsdc} onChange={(e) => setAmountUsdc(e.target.value)} />
           </label>
           <label>
             Invoice / Memo ID (u64)
             <input type="text" value={memoId} onChange={(e) => setMemoId(e.target.value)} />
           </label>
           <label className="span-2">
-            Primary Stellar Recipient (G... or C...)
+            Primary Stellar Recipient (G..., C..., M..., or CAP-84 W...)
             <input type="text" value={recipient} onChange={(e) => setRecipient(e.target.value)} />
           </label>
           {action === "Split" && (
@@ -202,17 +307,22 @@ export function App() {
           )}
           <label>
             User Max Relayer Fee (USDC)
-            <input type="number" step="0.05" value={maxRelayerFee} onChange={(e) => setMaxRelayerFee(e.target.value)} />
+            <input type="text" value={maxRelayerFee} onChange={(e) => setMaxRelayerFee(e.target.value)} />
           </label>
           <label>
             Relayer Requested Fee (USDC)
-            <input type="number" step="0.05" value={requestedFee} onChange={(e) => setRequestedFee(e.target.value)} />
+            <input type="text" value={requestedFee} onChange={(e) => setRequestedFee(e.target.value)} />
           </label>
         </div>
 
-        <button className="btn-primary" disabled={loading} onClick={() => void handleSimulate()}>
-          {loading ? "Simulating on Stellar Testnet..." : "Simulate Landing & Compute 36B CRV1 Hook"}
-        </button>
+        <div className="inline-row">
+          <button className="btn-primary" disabled={loading} onClick={() => void handleSimulate()}>
+            {loading ? "Simulating on Stellar Testnet..." : "Simulate Landing & Compute 36B CRV1 Hook"}
+          </button>
+          <button className="btn-secondary" type="button" onClick={handleUseMuxedW}>
+            Use CAP-84 W... Muxed Contract Recipient
+          </button>
+        </div>
 
         {preview && (
           <div className="result-box">
@@ -232,7 +342,7 @@ export function App() {
             </div>
 
             {preview.splitPayouts.length > 1 && (
-              <div className="muted" style={{ marginTop: 10 }}>
+              <div className="muted spaced-top">
                 Atomic Split Payouts:{" "}
                 {preview.splitPayouts.map((p, idx) => (
                   <span key={idx} className="tag-chip">
@@ -247,29 +357,99 @@ export function App() {
 mintRecipient:     "${routerBytes32}" // ClearRailRouter (bytes32)
 destinationCaller: "${routerBytes32}"
 hookData (36B):    "${preview.hookCommitmentHex}" // "CRV1" || sha256(hook)`}</pre>
+
+            <div className="inline-row spaced-top">
+              <button
+                className="btn-secondary"
+                disabled={burnLoading}
+                onClick={() => void handleBaseSepoliaBurn()}
+              >
+                {burnLoading ? "Sending MetaMask Tx..." : "Burn on Base Sepolia (MetaMask)"}
+              </button>
+              {burnTxHash && (
+                <span className="muted">
+                  Base Sepolia Tx: <code>{burnTxHash.slice(0, 14)}...{burnTxHash.slice(-8)}</code>
+                </span>
+              )}
+            </div>
           </div>
         )}
       </section>
 
       <section className="panel">
-        <h2>2. Live Circle IRIS V2 Sandbox Attestation Tracker</h2>
+        <h2>2. Live Circle IRIS V2 Sandbox Attestation Tracker &amp; Zero-XLM Relayer</h2>
         <div className="inline-row">
           <input
+            className="flex-1"
             type="text"
-            placeholder="Paste Base/Ethereum Sepolia burn tx hash (0x...)"
+            placeholder="Paste Base/Ethereum Sepolia burn tx hash (0x...) or Solana sig"
             value={irisTxHash}
             onChange={(e) => setIrisTxHash(e.target.value)}
-            style={{ flex: 1 }}
           />
-          <button className="btn-secondary" disabled={irisLoading || !irisTxHash.trim()} onClick={() => void handleIrisCheck()}>
+          <button
+            className="btn-secondary"
+            disabled={irisLoading || !irisTxHash.trim()}
+            onClick={() => void handleIrisCheck()}
+          >
             {irisLoading ? "Checking IRIS..." : "Check Circle Attestation"}
           </button>
         </div>
         {irisStatus && (
-          <pre className="code-block" style={{ marginTop: 12 }}>
-            {JSON.stringify(irisStatus, null, 2)}
-          </pre>
+          <div className="spaced-top">
+            <pre className="code-block">{JSON.stringify(irisStatus, null, 2)}</pre>
+            {irisStatus.status === "complete" && irisStatus.message && irisStatus.attestation && (
+              <div className="inline-row spaced-top">
+                <button
+                  className="btn-primary"
+                  disabled={landingLoading}
+                  onClick={() => void handleExecuteZeroXlmLanding()}
+                >
+                  {landingLoading
+                    ? "Settling on Stellar Testnet..."
+                    : "Execute Zero-XLM Landing on Stellar Testnet"}
+                </button>
+              </div>
+            )}
+          </div>
         )}
+        {landingResult && (
+          <div className="alert-ok">
+            Settled via <code>{landingResult.via}</code>:{" "}
+            <a
+              className="inline-link"
+              href={`https://lab.stellar.org/r/testnet/tx/${landingResult.hash}`}
+              target="_blank"
+              rel="noreferrer"
+            >
+              {landingResult.hash.slice(0, 16)}...{landingResult.hash.slice(-10)}
+            </a>
+          </div>
+        )}
+      </section>
+
+      <section className="panel">
+        <h2>3. Outbound bridge_out Preview &amp; 7→6 Decimal Dust Guard</h2>
+        <p className="muted">
+          Stellar USDC uses 7 decimals while EVM/Solana USDC uses 6. ClearRail blocks burns where{" "}
+          <code>stroops % 10 != 0</code> and automatically branches empty hooks to{" "}
+          <code>deposit_for_burn</code> (avoiding Circle&apos;s <code>HookDataEmpty #7107</code> revert).
+        </p>
+        <div className="inline-row">
+          <input
+            className="flex-1"
+            type="text"
+            value={bridgeOutInput}
+            onChange={(e) => setBridgeOutInput(e.target.value)}
+            placeholder="e.g. 25.0000000 or 25.0000005"
+          />
+          <span className={bridgeOutCheck.valid ? "pill-ok" : "pill-danger"}>
+            {bridgeOutCheck.err
+              ? bridgeOutCheck.err
+              : bridgeOutCheck.valid
+                ? `SAFE (${bridgeOutCheck.stroops.toString()} stroops % 10 == 0)`
+                : `BLOCKED: DustPrecisionLoss (${bridgeOutCheck.dust.toString()} stroops lost)`}
+          </span>
+        </div>
       </section>
     </div>
   );

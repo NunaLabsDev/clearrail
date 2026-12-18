@@ -3,6 +3,7 @@ import {
   Address,
   BASE_FEE,
   Contract,
+  Keypair,
   StrKey,
   TransactionBuilder,
   nativeToScVal,
@@ -14,6 +15,10 @@ import type { AppEnv } from "./env";
 
 export type ActionKind = "Direct" | "Split" | "VaultDeposit";
 
+export const BASE_SEPOLIA_CHAIN_ID = "0x14a34";
+export const BASE_SEPOLIA_USDC = "0x036CbD53842c5426634e7929541eC2318f3dCF7e";
+export const BASE_SEPOLIA_TOKEN_MESSENGER_V2 = "0x8FE6B999Dc680CcFDD5Bf7EB0974218be2542DAA";
+
 export interface RouterConfigView {
   admin: string;
   messageTransmitter: string;
@@ -22,6 +27,24 @@ export interface RouterConfigView {
   localDomain: number;
   maxRelayerFeeBps: number;
   paused: boolean;
+}
+
+export interface RouterStatsView {
+  totalLandings: bigint;
+  totalVolumeIn: bigint;
+  totalBridgeOuts: bigint;
+  totalVolumeOut: bigint;
+  claimableTotal: bigint;
+}
+
+export interface LandingHookParams {
+  recipient: string;
+  action: ActionKind;
+  splitTreasury?: string;
+  splitPrimaryBps?: number;
+  vaultAddress?: string;
+  maxRelayerFee: bigint;
+  memoId: bigint;
 }
 
 export interface LandingPreviewView {
@@ -40,11 +63,52 @@ export interface IrisMessageStatus {
   sourceDomain?: number;
 }
 
-/** Converts a Soroban C... contract ID into the exact 0x-prefixed 32-byte hex expected by EVM CCTP V2 `mintRecipient` / `destinationCaller`. */
+interface Eip1193Provider {
+  request: (args: { method: string; params?: unknown[] }) => Promise<unknown>;
+}
+
+export function isTestnetEnv(env: AppEnv): boolean {
+  return env.VITE_NETWORK_PASSPHRASE.includes("Test SDF");
+}
+
+function toBigInt(val: unknown): bigint {
+  if (typeof val === "bigint") return val;
+  if (typeof val === "number" || typeof val === "string") return BigInt(val);
+  return 0n;
+}
+
+/** Parses a decimal token amount string into exact integer units using BigInt (zero float loss). */
+export function parseDecimalToUnits(raw: string, decimals: number): bigint {
+  const cleaned = raw.trim();
+  if (!/^\d+(\.\d+)?$/.test(cleaned)) {
+    throw new Error(`Invalid decimal amount: "${raw}"`);
+  }
+  const [wholePart = "0", fracPart = ""] = cleaned.split(".");
+  if (fracPart.length > decimals) {
+    throw new Error(`Amount "${raw}" exceeds ${decimals} decimal places`);
+  }
+  const paddedFrac = fracPart.padEnd(decimals, "0");
+  return BigInt(wholePart) * 10n ** BigInt(decimals) + BigInt(paddedFrac || "0");
+}
+
+export function parseUsdcToStroops(raw: string): bigint {
+  return parseDecimalToUnits(raw, 7);
+}
+
+/** Converts a Soroban C... contract ID into the 0x-prefixed 32-byte hex for EVM CCTP V2. */
 export function contractIdToBytes32Hex(contractId: string): `0x${string}` {
   const raw = StrKey.decodeContract(contractId);
   const hex = Array.from(raw, (b) => b.toString(16).padStart(2, "0")).join("");
   return `0x${hex}`;
+}
+
+/** Derives a Protocol 30 CAP-84 `W...` muxed contract strkey from a `C...` contract ID and 64-bit memo ID. */
+export function encodeMuxedContractId(contractId: string, memoId: bigint): string {
+  const raw = StrKey.decodeContract(contractId);
+  const buf = new Uint8Array(40);
+  buf.set(raw, 0);
+  new DataView(buf.buffer).setBigUint64(32, memoId, false);
+  return StrKey.encodeMuxedContract(buf);
 }
 
 function bytesToHex(data: unknown): `0x${string}` {
@@ -54,15 +118,19 @@ function bytesToHex(data: unknown): `0x${string}` {
   return "0x";
 }
 
-function buildHookScVal(params: {
-  recipient: string;
-  action: ActionKind;
-  splitTreasury?: string;
-  splitPrimaryBps?: number;
-  vaultAddress?: string;
-  maxRelayerFee: bigint;
-  memoId: bigint;
-}): xdr.ScVal {
+function hexToBytes(hex: string): Uint8Array {
+  const clean = hex.trim().replace(/^0x/i, "");
+  if (!/^[0-9a-fA-F]*$/.test(clean) || clean.length % 2 !== 0) {
+    throw new Error("Invalid hex payload");
+  }
+  const out = new Uint8Array(clean.length / 2);
+  for (let i = 0; i < out.length; i++) {
+    out[i] = Number.parseInt(clean.slice(i * 2, i * 2 + 2), 16);
+  }
+  return out;
+}
+
+export function buildHookScVal(params: LandingHookParams): xdr.ScVal {
   let actionVal: xdr.ScVal;
   if (params.action === "Direct") {
     actionVal = xdr.ScVal.scvVec([xdr.ScVal.scvSymbol("Direct")]);
@@ -70,20 +138,26 @@ function buildHookScVal(params: {
     const pBps = Math.min(9999, Math.max(1, params.splitPrimaryBps ?? 9500));
     const sBps = 10000 - pBps;
     const secondary = params.splitTreasury || params.recipient;
-    const leg1 = nativeToScVal(
-      {
-        bps: pBps,
-        destination: new Address(params.recipient),
-      },
-      { type: { bps: ["symbol", "u32"], destination: ["symbol", "address"] } },
-    );
-    const leg2 = nativeToScVal(
-      {
-        bps: sBps,
-        destination: new Address(secondary),
-      },
-      { type: { bps: ["symbol", "u32"], destination: ["symbol", "address"] } },
-    );
+    const leg1 = xdr.ScVal.scvMap([
+      new xdr.ScMapEntry({
+        key: xdr.ScVal.scvSymbol("bps"),
+        val: nativeToScVal(pBps, { type: "u32" }),
+      }),
+      new xdr.ScMapEntry({
+        key: xdr.ScVal.scvSymbol("destination"),
+        val: new Address(params.recipient).toScVal(),
+      }),
+    ]);
+    const leg2 = xdr.ScVal.scvMap([
+      new xdr.ScMapEntry({
+        key: xdr.ScVal.scvSymbol("bps"),
+        val: nativeToScVal(sBps, { type: "u32" }),
+      }),
+      new xdr.ScMapEntry({
+        key: xdr.ScVal.scvSymbol("destination"),
+        val: new Address(secondary).toScVal(),
+      }),
+    ]);
     actionVal = xdr.ScVal.scvVec([
       xdr.ScVal.scvSymbol("Split"),
       xdr.ScVal.scvVec([leg1, leg2]),
@@ -96,7 +170,7 @@ function buildHookScVal(params: {
     ]);
   }
 
-  // Soroban struct fields sorted alphabetically by key name: action, max_relayer_fee, memo_id, recipient
+  // Soroban struct fields sorted alphabetically: action, max_relayer_fee, memo_id, recipient
   return xdr.ScVal.scvMap([
     new xdr.ScMapEntry({ key: xdr.ScVal.scvSymbol("action"), val: actionVal }),
     new xdr.ScMapEntry({
@@ -147,12 +221,26 @@ export async function fetchRouterConfig(env: AppEnv): Promise<RouterConfigView> 
   };
 }
 
+export async function fetchRouterStats(env: AppEnv): Promise<RouterStatsView> {
+  const [statsRaw, claimRaw] = await Promise.all([
+    simulateRead(env, "get_stats", []) as Promise<Record<string, unknown>>,
+    simulateRead(env, "get_claimable_total", []),
+  ]);
+  return {
+    totalLandings: toBigInt(statsRaw.total_landings),
+    totalVolumeIn: toBigInt(statsRaw.total_volume_in),
+    totalBridgeOuts: toBigInt(statsRaw.total_bridge_outs),
+    totalVolumeOut: toBigInt(statsRaw.total_volume_out),
+    claimableTotal: toBigInt(claimRaw),
+  };
+}
+
 export async function simulateLandingOnChain(
   env: AppEnv,
   input: {
-    grossAmountUsdc: number;
-    requestedRelayerFeeUsdc: number;
-    maxRelayerFeeUsdc: number;
+    grossAmountUsdc: string;
+    requestedRelayerFeeUsdc: string;
+    maxRelayerFeeUsdc: string;
     recipient: string;
     action: ActionKind;
     splitTreasury?: string;
@@ -161,9 +249,9 @@ export async function simulateLandingOnChain(
     memoId: bigint;
   },
 ): Promise<LandingPreviewView> {
-  const grossStroops = BigInt(Math.round(input.grossAmountUsdc * 1e7));
-  const reqFeeStroops = BigInt(Math.round(input.requestedRelayerFeeUsdc * 1e7));
-  const maxFeeStroops = BigInt(Math.round(input.maxRelayerFeeUsdc * 1e7));
+  const grossStroops = parseUsdcToStroops(input.grossAmountUsdc);
+  const reqFeeStroops = parseUsdcToStroops(input.requestedRelayerFeeUsdc);
+  const maxFeeStroops = parseUsdcToStroops(input.maxRelayerFeeUsdc);
 
   const hookVal = buildHookScVal({
     recipient: input.recipient,
@@ -184,11 +272,11 @@ export async function simulateLandingOnChain(
   const payoutsRaw = Array.isArray(raw.split_payouts) ? raw.split_payouts : [];
   return {
     hookCommitmentHex: bytesToHex(raw.hook_commitment),
-    grossAmount: BigInt((raw.gross_amount as bigint | number | string) ?? 0),
-    relayerFee: BigInt((raw.relayer_fee as bigint | number | string) ?? 0),
-    netAmount: BigInt((raw.net_amount as bigint | number | string) ?? 0),
-    splitPayouts: payoutsRaw.map((v) => BigInt((v as bigint | number | string) ?? 0)),
-    memoId: BigInt((raw.memo_id as bigint | number | string) ?? 0),
+    grossAmount: toBigInt(raw.gross_amount),
+    relayerFee: toBigInt(raw.relayer_fee),
+    netAmount: toBigInt(raw.net_amount),
+    splitPayouts: payoutsRaw.map((v) => toBigInt(v)),
+    memoId: toBigInt(raw.memo_id),
   };
 }
 
@@ -197,7 +285,13 @@ export async function checkIrisAttestation(
   sourceDomain: number,
   txHash: string,
 ): Promise<IrisMessageStatus> {
-  const cleanHash = txHash.trim();
+  const trimmed = txHash.trim();
+  // Circle IRIS expects lowercase EVM hex hashes, while Solana (domain 5) base58 is case-sensitive.
+  const cleanHash =
+    sourceDomain !== 5 && /^(0x)?[0-9a-fA-F]+$/.test(trimmed)
+      ? trimmed.toLowerCase()
+      : trimmed;
+
   const url = `${env.VITE_IRIS_API_URL}/${sourceDomain}?transactionHash=${encodeURIComponent(cleanHash)}`;
   const res = await fetch(url);
   if (!res.ok) {
@@ -216,6 +310,165 @@ export async function checkIrisAttestation(
     message: first.message,
     sourceDomain,
   };
+}
+
+/**
+ * Executes a zero-XLM landing on Stellar Testnet:
+ * 1) Tries POST /api/relay first (for hosted relayer deployments).
+ * 2) On 501 (unconfigured on Pages) and strictly on Testnet, funds an ephemeral Keypair via
+ *    Friendbot and invokes ClearRailRouter.execute_landing directly against Testnet RPC.
+ */
+export async function executeZeroXlmLandingTestnet(
+  env: AppEnv,
+  params: {
+    messageHex: string;
+    attestationHex: string;
+    requestedFeeUsdc: string;
+    hook: LandingHookParams;
+  },
+): Promise<{ hash: string; via: "api-relay" | "testnet-friendbot-relayer" }> {
+  const relayRes = await fetch("/api/relay", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({
+      message: params.messageHex,
+      attestation: params.attestationHex,
+    }),
+  });
+  if (relayRes.ok) {
+    const data = (await relayRes.json()) as { hash: string };
+    return { hash: data.hash, via: "api-relay" };
+  }
+  if (relayRes.status !== 501) {
+    throw new Error(`Relay endpoint returned HTTP ${relayRes.status}`);
+  }
+  if (!isTestnetEnv(env)) {
+    throw new Error("Ephemeral Friendbot relayer fallback is disabled outside Stellar Testnet.");
+  }
+
+  const kp = Keypair.random();
+  const fundRes = await fetch(`https://friendbot.stellar.org/?addr=${encodeURIComponent(kp.publicKey())}`);
+  if (!fundRes.ok) {
+    throw new Error(`Friendbot funding failed (HTTP ${fundRes.status})`);
+  }
+
+  const server = new rpc.Server(env.VITE_RPC_URL);
+  const account = await server.getAccount(kp.publicKey());
+  const contract = new Contract(env.VITE_CONTRACT_ID);
+
+  const tx = new TransactionBuilder(account, {
+    fee: BASE_FEE,
+    networkPassphrase: env.VITE_NETWORK_PASSPHRASE,
+  })
+    .addOperation(
+      contract.call(
+        "execute_landing",
+        nativeToScVal(hexToBytes(params.messageHex), { type: "bytes" }),
+        nativeToScVal(hexToBytes(params.attestationHex), { type: "bytes" }),
+        new Address(kp.publicKey()).toScVal(),
+        nativeToScVal(parseUsdcToStroops(params.requestedFeeUsdc), { type: "i128" }),
+        buildHookScVal(params.hook),
+      ),
+    )
+    .setTimeout(60)
+    .build();
+
+  const prepared = await server.prepareTransaction(tx);
+  prepared.sign(kp);
+  const sent = await server.sendTransaction(prepared);
+  if (sent.status === "ERROR") {
+    throw new Error("Failed to submit execute_landing to Stellar Testnet");
+  }
+
+  const deadline = Date.now() + 25_000;
+  while (Date.now() < deadline) {
+    const status = await server.getTransaction(sent.hash);
+    if (status.status === "SUCCESS") {
+      return { hash: sent.hash, via: "testnet-friendbot-relayer" };
+    }
+    if (status.status === "FAILED") {
+      throw new Error(`execute_landing failed on-chain (tx ${sent.hash})`);
+    }
+    await new Promise((resolve) => setTimeout(resolve, 1500));
+  }
+
+  return { hash: sent.hash, via: "testnet-friendbot-relayer" };
+}
+
+function padWordHex(value: bigint | number): string {
+  return BigInt(value).toString(16).padStart(64, "0");
+}
+
+function padBytes32Hex(addrOrHex: string): string {
+  return addrOrHex.replace(/^0x/i, "").toLowerCase().padStart(64, "0");
+}
+
+/**
+ * Sends Base Sepolia USDC.approve + Circle TokenMessengerV2.depositForBurnWithHook via window.ethereum.
+ * Pure TypeScript ABI encoding — zero extra npm dependencies.
+ */
+export async function burnOnBaseSepoliaMetaMask(params: {
+  amountUsdc: string;
+  routerBytes32Hex: `0x${string}`;
+  hookCommitmentHex: `0x${string}`;
+}): Promise<{ approveTxHash: string; burnTxHash: string }> {
+  const eth = (window as unknown as { ethereum?: Eip1193Provider }).ethereum;
+  if (!eth) {
+    throw new Error("MetaMask (window.ethereum) not detected in this browser.");
+  }
+
+  const accounts = (await eth.request({ method: "eth_requestAccounts" })) as string[];
+  const sender = accounts[0];
+  if (!sender) {
+    throw new Error("No wallet account authorized.");
+  }
+
+  await eth.request({
+    method: "wallet_switchEthereumChain",
+    params: [{ chainId: BASE_SEPOLIA_CHAIN_ID }],
+  });
+
+  // Base Sepolia USDC uses 6 decimals.
+  const amount6 = parseDecimalToUnits(params.amountUsdc, 6);
+  const maxFee6 = amount6 / 200n; // 0.5% CCTP fast-transfer headroom
+  const minFinality = 1000; // Fast Transfer threshold
+
+  // ERC-20 approve(address,uint256) selector: 0x095ea7b3
+  const approveData =
+    "0x095ea7b3" +
+    padBytes32Hex(BASE_SEPOLIA_TOKEN_MESSENGER_V2) +
+    padWordHex(amount6);
+
+  const approveTxHash = (await eth.request({
+    method: "eth_sendTransaction",
+    params: [{ from: sender, to: BASE_SEPOLIA_USDC, data: approveData }],
+  })) as string;
+
+  // depositForBurnWithHook(uint256,uint32,bytes32,address,bytes32,uint256,uint32,bytes)
+  // Verified via Keccak-256: 0x779b432d
+  const hookRaw = params.hookCommitmentHex.replace(/^0x/i, "").toLowerCase();
+  const hookLenBytes = hookRaw.length / 2;
+  const hookPadded = hookRaw.padEnd(Math.ceil(hookRaw.length / 64) * 64, "0");
+
+  const burnData =
+    "0x779b432d" +
+    padWordHex(amount6) +
+    padWordHex(27) +
+    padBytes32Hex(params.routerBytes32Hex) +
+    padBytes32Hex(BASE_SEPOLIA_USDC) +
+    padBytes32Hex(params.routerBytes32Hex) +
+    padWordHex(maxFee6) +
+    padWordHex(minFinality) +
+    padWordHex(256) + // offset to dynamic bytes arg (8 * 32)
+    padWordHex(hookLenBytes) +
+    hookPadded;
+
+  const burnTxHash = (await eth.request({
+    method: "eth_sendTransaction",
+    params: [{ from: sender, to: BASE_SEPOLIA_TOKEN_MESSENGER_V2, data: burnData }],
+  })) as string;
+
+  return { approveTxHash, burnTxHash };
 }
 
 export function formatUsdc7(stroops: bigint): string {
