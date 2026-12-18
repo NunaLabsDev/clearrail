@@ -7,18 +7,25 @@ pub mod types;
 mod test;
 
 use soroban_sdk::{
-    contract, contractevent, contractimpl, token, vec, Address, Bytes, BytesN, Env, IntoVal,
-    Symbol, Val, Vec,
+    contract, contractevent, contractimpl, contractmeta, token::TokenClient, vec, xdr::ToXdr,
+    Address, Bytes, BytesN, ContractExecutable, Env, IntoVal, MuxedAddress, Symbol, Val, Vec,
 };
 
 use crate::cctp::{
     compute_capped_relayer_fee, compute_hook_commitment, parse_cctp_v2_message, validate_hook,
-    validate_outbound_amount, verify_hook_commitment, BPS_DENOM,
+    validate_outbound_amount, verify_hook_commitment, BPS_DENOM, MESSAGE_V2_VERSION,
 };
 use crate::types::{
     ClearRailError, DataKey, LandingAction, LandingHook, LandingPreview, LandingReceipt,
     RouterConfig, RouterStats,
 };
+
+contractmeta!(key = "version", val = "0.2.0");
+contractmeta!(
+    key = "source_repo",
+    val = "https://github.com/NunaLabsDev/clearrail"
+);
+contractmeta!(key = "protocol", val = "Circle CCTP V2 Domain 27");
 
 /// Hard protocol ceiling for relayer fee reimbursement (50 bps = 0.50%).
 pub const HARD_MAX_RELAYER_FEE_BPS: u32 = 50;
@@ -35,6 +42,7 @@ pub struct LandingExecuted {
     pub source_domain: u32,
     #[topic]
     pub recipient: Address,
+    pub muxed_id: Option<u64>,
     pub nonce: BytesN<32>,
     pub relayer: Address,
     pub minted_amount: i128,
@@ -42,6 +50,14 @@ pub struct LandingExecuted {
     pub net_amount: i128,
     pub memo_id: u64,
     pub fallback_used: bool,
+}
+
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct CreditEscrowed {
+    #[topic]
+    pub recipient: Address,
+    pub amount: i128,
 }
 
 #[contractevent]
@@ -79,6 +95,9 @@ fn require_admin(env: &Env) -> Result<RouterConfig, ClearRailError> {
 fn read_stats(env: &Env) -> RouterStats {
     env.storage()
         .instance()
+        .extend_ttl(TTL_THRESHOLD, TTL_EXTEND_TO);
+    env.storage()
+        .instance()
         .get(&DataKey::Stats)
         .unwrap_or(RouterStats {
             total_landings: 0,
@@ -86,6 +105,82 @@ fn read_stats(env: &Env) -> RouterStats {
             total_bridge_outs: 0,
             total_volume_out: 0,
         })
+}
+
+fn read_claimable_total(env: &Env) -> i128 {
+    env.storage()
+        .instance()
+        .extend_ttl(TTL_THRESHOLD, TTL_EXTEND_TO);
+    env.storage()
+        .instance()
+        .get(&DataKey::ClaimableTotal)
+        .unwrap_or(0)
+}
+
+/// Extracts the raw 32-byte contract hash from a Soroban `Address` XDR (`SCV_ADDRESS` = 4B tag + 4B addr tag + 32B hash).
+fn contract_bytes32(env: &Env, addr: &Address) -> Result<BytesN<32>, ClearRailError> {
+    let xdr = addr.clone().to_xdr(env);
+    if xdr.len() != 40 {
+        return Err(ClearRailError::WrongMintRecipient);
+    }
+    let mut arr = [0u8; 32];
+    for (i, slot) in arr.iter_mut().enumerate() {
+        *slot = xdr
+            .get(8 + i as u32)
+            .ok_or(ClearRailError::WrongMintRecipient)?;
+    }
+    Ok(BytesN::from_array(env, &arr))
+}
+
+/// Transfers `amount` USDC to `target` (preserving CAP-84 `W...`/`M...` muxed IDs in SAC events).
+/// If the transfer fails (e.g. Classic `G...` missing a USDC trustline or frozen), escrows `amount`
+/// under `ClaimableCredit(target.address())` so no cross-chain burn is ever bricked.
+/// Returns `true` when fallback escrow was used.
+fn try_transfer_or_credit(
+    env: &Env,
+    usdc_token: &Address,
+    self_addr: &Address,
+    target: &MuxedAddress,
+    amount: i128,
+) -> bool {
+    if amount <= 0 {
+        return false;
+    }
+    let args: Vec<Val> = vec![
+        env,
+        self_addr.clone().into_val(env),
+        target.clone().into_val(env),
+        amount.into_val(env),
+    ];
+    let res = env.try_invoke_contract::<(), soroban_sdk::InvokeError>(
+        usdc_token,
+        &Symbol::new(env, "transfer"),
+        args,
+    );
+    if matches!(res, Ok(Ok(()))) {
+        return false;
+    }
+
+    let owner = target.address();
+    let key = DataKey::ClaimableCredit(owner.clone());
+    let prev: i128 = env.storage().persistent().get(&key).unwrap_or(0);
+    let next = prev.saturating_add(amount);
+    env.storage().persistent().set(&key, &next);
+    env.storage()
+        .persistent()
+        .extend_ttl(&key, TTL_THRESHOLD, TTL_EXTEND_TO);
+
+    let total = read_claimable_total(env).saturating_add(amount);
+    env.storage()
+        .instance()
+        .set(&DataKey::ClaimableTotal, &total);
+
+    CreditEscrowed {
+        recipient: owner,
+        amount,
+    }
+    .publish(env);
+    true
 }
 
 fn compute_split_payouts(
@@ -147,7 +242,21 @@ impl ClearRailRouter {
         );
         env.storage()
             .instance()
+            .set(&DataKey::ClaimableTotal, &0i128);
+        env.storage()
+            .instance()
             .extend_ttl(TTL_THRESHOLD, TTL_EXTEND_TO);
+        Ok(())
+    }
+
+    pub fn version(_env: Env) -> u32 {
+        2
+    }
+
+    pub fn upgrade(env: Env, new_wasm_hash: BytesN<32>) -> Result<(), ClearRailError> {
+        require_admin(&env)?;
+        env.deployer()
+            .update_current_contract(ContractExecutable::Wasm(new_wasm_hash));
         Ok(())
     }
 
@@ -156,12 +265,14 @@ impl ClearRailRouter {
     // -------------------------------------------------------------------------
 
     /// Settles an inbound Circle CCTP V2 Fast/Standard Transfer atomically on Stellar:
-    /// 1. Parses the CCTP V2 wire message and checks `destination_domain == local_domain` (27).
+    /// 1. Parses the CCTP V2 wire message and checks `version == 1`, `destination_domain == 27`,
+    ///    `mint_recipient == self`, and `destination_caller` (`0` or `self`).
     /// 2. Verifies the 36-byte `CRV1 || sha256(hook)` commitment embedded in `hookData`.
     /// 3. Invokes `MessageTransmitterV2.receive_message(self, message, attestation)` and measures
     ///    exact newly minted USDC stroops.
     /// 4. Pays the gas-sponsoring relayer up to `min(relayer_fee_requested, hook.max_relayer_fee, protocol_cap)`.
-    /// 5. Executes `hook.action` (`Direct`, `Split`, or fail-safe `VaultDeposit`) atomically.
+    /// 5. Executes `hook.action` (`Direct`, `Split`, or fail-safe `VaultDeposit`) atomically with
+    ///    CAP-84 `MuxedAddress` (`W...`/`M...`) and `ClaimableCredit` escrow fallback.
     pub fn execute_landing(
         env: Env,
         message: Bytes,
@@ -177,10 +288,23 @@ impl ClearRailRouter {
         relayer.require_auth();
         validate_hook(&hook)?;
 
-        // Step 1: Parse CCTP V2 message & verify destination domain + replay status
+        let self_addr = env.current_contract_address();
+        let self_bytes32 = contract_bytes32(&env, &self_addr)?;
+        let zero_bytes32 = BytesN::from_array(&env, &[0u8; 32]);
+
+        // Step 1: Parse CCTP V2 message & verify version, domain, recipient, caller & replay status
         let parsed = parse_cctp_v2_message(&env, &message)?;
+        if parsed.version != MESSAGE_V2_VERSION {
+            return Err(ClearRailError::InvalidMessageVersion);
+        }
         if parsed.destination_domain != cfg.local_domain {
             return Err(ClearRailError::WrongDestinationDomain);
+        }
+        if parsed.mint_recipient != self_bytes32 {
+            return Err(ClearRailError::WrongMintRecipient);
+        }
+        if parsed.destination_caller != zero_bytes32 && parsed.destination_caller != self_bytes32 {
+            return Err(ClearRailError::WrongDestinationCaller);
         }
         let receipt_key = DataKey::Receipt(parsed.source_domain, parsed.nonce.clone());
         if env.storage().persistent().has(&receipt_key) {
@@ -191,8 +315,7 @@ impl ClearRailRouter {
         verify_hook_commitment(&env, &parsed.hook_data, &hook)?;
 
         // Step 3: Call Circle MessageTransmitterV2.receive_message and measure exact minted USDC delta
-        let self_addr = env.current_contract_address();
-        let usdc = token::Client::new(&env, &cfg.usdc_token);
+        let usdc = TokenClient::new(&env, &cfg.usdc_token);
         let balance_before = usdc.balance(&self_addr);
 
         let rx_args: Vec<Val> = vec![
@@ -231,14 +354,26 @@ impl ClearRailRouter {
             .ok_or(ClearRailError::InvalidAmount)?;
 
         if relayer_fee > 0 {
-            usdc.transfer(&self_addr, &relayer, &relayer_fee);
+            usdc.transfer(
+                &self_addr,
+                MuxedAddress::from(relayer.clone()),
+                &relayer_fee,
+            );
         }
 
         // Step 5: Execute composable post-mint action atomically (non-custodial & fail-safe)
+        let recipient_addr = hook.recipient.address();
+        let muxed_id = hook.recipient.id();
         let mut fallback_used = false;
         match &hook.action {
             LandingAction::Direct => {
-                usdc.transfer(&self_addr, &hook.recipient, &net_amount);
+                fallback_used = try_transfer_or_credit(
+                    &env,
+                    &cfg.usdc_token,
+                    &self_addr,
+                    &hook.recipient,
+                    net_amount,
+                );
             }
             LandingAction::Split(legs) => {
                 let (payouts, remainder) = compute_split_payouts(&env, net_amount, legs)?;
@@ -246,11 +381,25 @@ impl ClearRailRouter {
                     let leg = legs.get(i).unwrap();
                     let share = payouts.get(i).unwrap();
                     if share > 0 {
-                        usdc.transfer(&self_addr, &leg.destination, &share);
+                        let used = try_transfer_or_credit(
+                            &env,
+                            &cfg.usdc_token,
+                            &self_addr,
+                            &leg.destination,
+                            share,
+                        );
+                        fallback_used |= used;
                     }
                 }
                 if remainder > 0 {
-                    usdc.transfer(&self_addr, &hook.recipient, &remainder);
+                    let used = try_transfer_or_credit(
+                        &env,
+                        &cfg.usdc_token,
+                        &self_addr,
+                        &hook.recipient,
+                        remainder,
+                    );
+                    fallback_used |= used;
                 }
             }
             LandingAction::VaultDeposit(vault_addr) => {
@@ -258,12 +407,14 @@ impl ClearRailRouter {
                 let live_until = env.ledger().sequence().saturating_add(10);
                 usdc.approve(&self_addr, vault_addr, &net_amount, &live_until);
 
+                // Pass (from=self_addr, beneficiary=recipient_addr, amount) and accept () or i128 returns
                 let dep_args: Vec<Val> = vec![
                     &env,
-                    hook.recipient.clone().into_val(&env),
+                    self_addr.clone().into_val(&env),
+                    recipient_addr.clone().into_val(&env),
                     net_amount.into_val(&env),
                 ];
-                let vault_res = env.try_invoke_contract::<(), soroban_sdk::InvokeError>(
+                let vault_res = env.try_invoke_contract::<Val, soroban_sdk::InvokeError>(
                     vault_addr,
                     &Symbol::new(&env, "deposit"),
                     dep_args,
@@ -277,7 +428,13 @@ impl ClearRailRouter {
                 if vault_res.is_err() || pulled < net_amount {
                     let remaining = net_amount.saturating_sub(pulled);
                     if remaining > 0 {
-                        usdc.transfer(&self_addr, &hook.recipient, &remaining);
+                        let _ = try_transfer_or_credit(
+                            &env,
+                            &cfg.usdc_token,
+                            &self_addr,
+                            &hook.recipient,
+                            remaining,
+                        );
                     }
                     fallback_used = true;
                 }
@@ -289,7 +446,8 @@ impl ClearRailRouter {
         let receipt = LandingReceipt {
             source_domain: parsed.source_domain,
             nonce: parsed.nonce.clone(),
-            recipient: hook.recipient.clone(),
+            recipient: recipient_addr.clone(),
+            muxed_id,
             relayer: relayer.clone(),
             minted_amount,
             relayer_fee,
@@ -310,7 +468,8 @@ impl ClearRailRouter {
 
         LandingExecuted {
             source_domain: parsed.source_domain,
-            recipient: hook.recipient,
+            recipient: recipient_addr,
+            muxed_id,
             nonce: parsed.nonce,
             relayer,
             minted_amount,
@@ -325,11 +484,78 @@ impl ClearRailRouter {
     }
 
     // -------------------------------------------------------------------------
+    // Fail-Safe Credit Claims & Unallocated Stranded-Mint Rescue
+    // -------------------------------------------------------------------------
+
+    /// Allows a recipient whose direct/split transfer failed (e.g. missing Classic USDC trustline)
+    /// to claim their escrowed USDC to any CAP-84 destination once ready.
+    pub fn claim_credit(
+        env: Env,
+        recipient: Address,
+        to: MuxedAddress,
+    ) -> Result<i128, ClearRailError> {
+        let cfg = read_config(&env)?;
+        recipient.require_auth();
+
+        let key = DataKey::ClaimableCredit(recipient);
+        let amount: i128 = env.storage().persistent().get(&key).unwrap_or(0);
+        if amount <= 0 {
+            return Err(ClearRailError::NothingToClaim);
+        }
+
+        env.storage().persistent().remove(&key);
+        let next_total = read_claimable_total(&env).saturating_sub(amount);
+        env.storage()
+            .instance()
+            .set(&DataKey::ClaimableTotal, &next_total);
+
+        let self_addr = env.current_contract_address();
+        TokenClient::new(&env, &cfg.usdc_token).transfer(&self_addr, &to, &amount);
+        Ok(amount)
+    }
+
+    pub fn get_claimable_credit(env: Env, recipient: Address) -> i128 {
+        let key = DataKey::ClaimableCredit(recipient);
+        let val: i128 = env.storage().persistent().get(&key).unwrap_or(0);
+        if val > 0 {
+            env.storage()
+                .persistent()
+                .extend_ttl(&key, TTL_THRESHOLD, TTL_EXTEND_TO);
+        }
+        val
+    }
+
+    pub fn get_claimable_total(env: Env) -> i128 {
+        read_claimable_total(&env)
+    }
+
+    /// Admin recovery for accidental unallocated USDC (e.g. frontrun `receive_message` when an EVM sender
+    /// left `destinationCaller == 0`). Strictly bounded by `balance - claimable_total` so escrowed user
+    /// credits can never be touched.
+    pub fn rescue_unallocated(env: Env, to: Address, amount: i128) -> Result<(), ClearRailError> {
+        let cfg = require_admin(&env)?;
+        if amount <= 0 {
+            return Err(ClearRailError::InvalidAmount);
+        }
+        let self_addr = env.current_contract_address();
+        let usdc = TokenClient::new(&env, &cfg.usdc_token);
+        let unallocated = usdc
+            .balance(&self_addr)
+            .saturating_sub(read_claimable_total(&env));
+        if amount > unallocated {
+            return Err(ClearRailError::InsufficientUnallocatedBalance);
+        }
+        usdc.transfer(&self_addr, MuxedAddress::from(to), &amount);
+        Ok(())
+    }
+
+    // -------------------------------------------------------------------------
     // Outbound Stellar -> EVM / Solana Burn with 7->6 Decimal Dust Guard
     // -------------------------------------------------------------------------
 
-    /// Bridges native Stellar USDC out via Circle `TokenMessengerMinterV2.deposit_for_burn_with_hook`,
-    /// enforcing the 7-decimal (Stellar) -> 6-decimal (EVM/Solana) dust-loss guard (`amount % 10 == 0`).
+    /// Bridges native Stellar USDC out via Circle `TokenMessengerMinterV2`.
+    /// Branches between `deposit_for_burn` (empty hook) and `deposit_for_burn_with_hook` (non-empty hook)
+    /// to prevent Circle's `HookDataEmpty (#7107)` revert, while enforcing `amount % 10 == 0`.
     #[allow(clippy::too_many_arguments)]
     pub fn bridge_out(
         env: Env,
@@ -353,29 +579,48 @@ impl ClearRailRouter {
         }
 
         let self_addr = env.current_contract_address();
-        let usdc = token::Client::new(&env, &cfg.usdc_token);
-        usdc.transfer(&caller, &self_addr, &amount);
+        let usdc = TokenClient::new(&env, &cfg.usdc_token);
+        usdc.transfer(&caller, MuxedAddress::from(self_addr.clone()), &amount);
 
         let live_until = env.ledger().sequence().saturating_add(10);
         usdc.approve(&self_addr, &cfg.token_messenger, &amount, &live_until);
 
-        let burn_args: Vec<Val> = vec![
-            &env,
-            self_addr.clone().into_val(&env),
-            amount.into_val(&env),
-            destination_domain.into_val(&env),
-            mint_recipient.clone().into_val(&env),
-            cfg.usdc_token.clone().into_val(&env),
-            destination_caller.into_val(&env),
-            max_fee.into_val(&env),
-            min_finality_threshold.into_val(&env),
-            hook_data.into_val(&env),
-        ];
-        env.invoke_contract::<()>(
-            &cfg.token_messenger,
-            &Symbol::new(&env, "deposit_for_burn_with_hook"),
-            burn_args,
-        );
+        if hook_data.is_empty() {
+            let burn_args: Vec<Val> = vec![
+                &env,
+                self_addr.clone().into_val(&env),
+                amount.into_val(&env),
+                destination_domain.into_val(&env),
+                mint_recipient.clone().into_val(&env),
+                cfg.usdc_token.clone().into_val(&env),
+                destination_caller.into_val(&env),
+                max_fee.into_val(&env),
+                min_finality_threshold.into_val(&env),
+            ];
+            env.invoke_contract::<()>(
+                &cfg.token_messenger,
+                &Symbol::new(&env, "deposit_for_burn"),
+                burn_args,
+            );
+        } else {
+            let burn_args: Vec<Val> = vec![
+                &env,
+                self_addr.clone().into_val(&env),
+                amount.into_val(&env),
+                destination_domain.into_val(&env),
+                mint_recipient.clone().into_val(&env),
+                cfg.usdc_token.clone().into_val(&env),
+                destination_caller.into_val(&env),
+                max_fee.into_val(&env),
+                min_finality_threshold.into_val(&env),
+                hook_data.into_val(&env),
+            ];
+            env.invoke_contract::<()>(
+                &cfg.token_messenger,
+                &Symbol::new(&env, "deposit_for_burn_with_hook"),
+                burn_args,
+            );
+        }
 
         let mut stats = read_stats(&env);
         stats.total_bridge_outs = stats.total_bridge_outs.saturating_add(1);

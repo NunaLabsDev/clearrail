@@ -1,10 +1,11 @@
-use soroban_sdk::{contracterror, contracttype, Address, Bytes, BytesN, Vec};
+use soroban_sdk::{contracterror, contracttype, Address, Bytes, BytesN, MuxedAddress, Vec};
 
 /// Single recipient leg inside an atomic cross-chain split (`bps` out of `10_000`).
+/// Supports Protocol 30 CAP-84 `MuxedAddress` (`G...`, `C...`, `M...`, `W...`).
 #[contracttype]
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SplitLeg {
-    pub destination: Address,
+    pub destination: MuxedAddress,
     pub bps: u32,
 }
 
@@ -15,9 +16,10 @@ pub enum LandingAction {
     /// Transfer net minted USDC directly to `LandingHook.recipient`.
     Direct,
     /// Atomically split net minted USDC across up to 5 recipients (`sum(bps) == 10_000`).
+    /// Unreceivable legs (e.g. Classic `G...` missing a USDC trustline) escrow safely to `ClaimableCredit`.
     Split(Vec<SplitLeg>),
-    /// Atomically deposit net minted USDC into a Soroban vault/pool contract (`deposit(recipient, amount)`).
-    /// Fail-safe: if the target contract reverts or does not pull funds, transfers directly to `recipient`.
+    /// Atomically deposit net minted USDC into a Soroban vault contract (`deposit(from, beneficiary, amount)`).
+    /// Fail-safe: if the target contract reverts or does not pull funds, delivers/escrows for `recipient`.
     VaultDeposit(Address),
 }
 
@@ -27,8 +29,9 @@ pub enum LandingAction {
 #[contracttype]
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct LandingHook {
-    /// Primary destination address on Stellar (also serves as fail-safe fallback and dust receiver).
-    pub recipient: Address,
+    /// Primary destination on Stellar (CAP-84 `G...`, `C...`, `M...`, or `W...`).
+    /// Also serves as fail-safe fallback and dust receiver.
+    pub recipient: MuxedAddress,
     /// Composable post-mint action (`Direct`, `Split`, or `VaultDeposit`).
     pub action: LandingAction,
     /// Maximum fee (in 7-decimal USDC stroops) the sender authorizes a zero-XLM relayer to deduct.
@@ -38,12 +41,14 @@ pub struct LandingHook {
 }
 
 /// Verified immutable receipt persisted on-chain after `execute_landing`.
+/// Stores canonical `Address` (`G...`/`C...`) plus `muxed_id` because `MuxedAddress` cannot be stored directly.
 #[contracttype]
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct LandingReceipt {
     pub source_domain: u32,
     pub nonce: BytesN<32>,
     pub recipient: Address,
+    pub muxed_id: Option<u64>,
     pub relayer: Address,
     pub minted_amount: i128,
     pub relayer_fee: i128,
@@ -88,13 +93,15 @@ pub struct RouterStats {
     pub total_volume_out: i128,
 }
 
-/// Typed storage keys (`Persistent` for receipts/allowlists, `Instance` for singleton config).
+/// Typed storage keys (`Persistent` for receipts & claimable credits, `Instance` for singleton config/totals).
 #[contracttype]
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum DataKey {
     Config,
     Stats,
     Receipt(u32, BytesN<32>),
+    ClaimableCredit(Address),
+    ClaimableTotal,
 }
 
 /// Typed contract errors.
@@ -116,4 +123,9 @@ pub enum ClearRailError {
     AlreadySettled = 12,
     DustPrecisionLoss = 13,
     InvalidAmount = 14,
+    InvalidMessageVersion = 15,
+    WrongMintRecipient = 16,
+    WrongDestinationCaller = 17,
+    NothingToClaim = 18,
+    InsufficientUnallocatedBalance = 19,
 }

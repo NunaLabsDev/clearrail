@@ -3,6 +3,7 @@ use soroban_sdk::{xdr::ToXdr, Bytes, BytesN, Env};
 use crate::types::{ClearRailError, LandingAction, LandingHook};
 
 /// Circle CCTP V2 wire-format constants (verified against Circle `MessageV2` & `BurnMessageV2`).
+pub const MESSAGE_V2_VERSION: u32 = 1;
 pub const MESSAGE_V2_HEADER_LEN: u32 = 148;
 pub const BURN_MESSAGE_V2_FIXED_LEN: u32 = 228;
 pub const HOOK_DATA_OFFSET: u32 = MESSAGE_V2_HEADER_LEN + BURN_MESSAGE_V2_FIXED_LEN; // 376
@@ -10,6 +11,8 @@ pub const HOOK_DATA_OFFSET: u32 = MESSAGE_V2_HEADER_LEN + BURN_MESSAGE_V2_FIXED_
 pub const SOURCE_DOMAIN_OFFSET: u32 = 4;
 pub const DESTINATION_DOMAIN_OFFSET: u32 = 8;
 pub const NONCE_OFFSET: u32 = 12;
+pub const DESTINATION_CALLER_OFFSET: u32 = 108;
+pub const MINT_RECIPIENT_OFFSET: u32 = 184;
 
 /// ClearRail v1 compact hookData format: 4-byte ASCII magic `"CRV1"` + 32-byte SHA-256 commitment.
 pub const HOOK_MAGIC: [u8; 4] = *b"CRV1";
@@ -27,6 +30,8 @@ pub struct ParsedCctpV2Message {
     pub source_domain: u32,
     pub destination_domain: u32,
     pub nonce: BytesN<32>,
+    pub destination_caller: BytesN<32>,
+    pub mint_recipient: BytesN<32>,
     pub hook_data: Bytes,
 }
 
@@ -49,8 +54,21 @@ fn read_be_u32(bytes: &Bytes, offset: u32) -> Result<u32, ClearRailError> {
     Ok(u32::from_be_bytes([b0, b1, b2, b3]))
 }
 
+fn read_bytes32(env: &Env, bytes: &Bytes, offset: u32) -> Result<BytesN<32>, ClearRailError> {
+    if bytes.len() < offset.saturating_add(32) {
+        return Err(ClearRailError::InvalidMessageLength);
+    }
+    let mut arr = [0u8; 32];
+    for (i, slot) in arr.iter_mut().enumerate() {
+        *slot = bytes
+            .get(offset + i as u32)
+            .ok_or(ClearRailError::InvalidMessageLength)?;
+    }
+    Ok(BytesN::from_array(env, &arr))
+}
+
 /// Parses a raw Circle CCTP V2 `MessageV2` wrapping a `BurnMessageV2` and extracts
-/// `(version, source_domain, destination_domain, nonce, hook_data)`.
+/// `(version, source_domain, destination_domain, nonce, destination_caller, mint_recipient, hook_data)`.
 pub fn parse_cctp_v2_message(
     env: &Env,
     message: &Bytes,
@@ -61,14 +79,9 @@ pub fn parse_cctp_v2_message(
     let version = read_be_u32(message, 0)?;
     let source_domain = read_be_u32(message, SOURCE_DOMAIN_OFFSET)?;
     let destination_domain = read_be_u32(message, DESTINATION_DOMAIN_OFFSET)?;
-
-    let mut nonce_arr = [0u8; 32];
-    for (i, slot) in nonce_arr.iter_mut().enumerate() {
-        *slot = message
-            .get(NONCE_OFFSET + i as u32)
-            .ok_or(ClearRailError::InvalidMessageLength)?;
-    }
-    let nonce = BytesN::from_array(env, &nonce_arr);
+    let nonce = read_bytes32(env, message, NONCE_OFFSET)?;
+    let destination_caller = read_bytes32(env, message, DESTINATION_CALLER_OFFSET)?;
+    let mint_recipient = read_bytes32(env, message, MINT_RECIPIENT_OFFSET)?;
     let hook_data = message.slice(HOOK_DATA_OFFSET..message.len());
 
     Ok(ParsedCctpV2Message {
@@ -76,6 +89,8 @@ pub fn parse_cctp_v2_message(
         source_domain,
         destination_domain,
         nonce,
+        destination_caller,
+        mint_recipient,
         hook_data,
     })
 }

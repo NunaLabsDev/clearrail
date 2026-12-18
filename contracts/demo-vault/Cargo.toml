@@ -1,0 +1,15 @@
+[package]
+name = "clearrail-demo-vault"
+version = "0.2.0"
+edition = "2021"
+license = "MIT"
+description = "Minimal Soroban demo vault compatible with ClearRailRouter atomic VaultDeposit hooks"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+soroban-sdk = "=30.0.0"
+
+[dev-dependencies]
+soroban-sdk = { version = "=30.0.0", features = ["testutils"] }

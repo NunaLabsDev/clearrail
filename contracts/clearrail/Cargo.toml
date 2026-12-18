@@ -1,6 +1,6 @@
 [package]
 name = "clearrail"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 license = "MIT"
 description = "Composable Circle CCTP V2 Cross-Chain Landing Router & Zero-XLM Hook Settlement for Stellar Soroban (Domain 27)"
