@@ -19,6 +19,41 @@ export const BASE_SEPOLIA_CHAIN_ID = "0x14a34";
 export const BASE_SEPOLIA_USDC = "0x036CbD53842c5426634e7929541eC2318f3dCF7e";
 export const BASE_SEPOLIA_TOKEN_MESSENGER_V2 = "0x8FE6B999Dc680CcFDD5Bf7EB0974218be2542DAA";
 
+export const ETH_SEPOLIA_CHAIN_ID = "0xaa36a7";
+export const ETH_SEPOLIA_USDC = "0x1c7D4B196Cb0C7B01d743Fbc6116a902379C7238";
+export const ETH_SEPOLIA_TOKEN_MESSENGER_V2 = "0x8FE6B999Dc680CcFDD5Bf7EB0974218be2542DAA";
+
+export type EvmTestnetKey = "base-sepolia" | "eth-sepolia";
+
+const EVM_TESTNET_CONFIGS: Record<
+  EvmTestnetKey,
+  { chainId: string; domain: number; usdc: string; tokenMessengerV2: string }
+> = {
+  "base-sepolia": {
+    chainId: BASE_SEPOLIA_CHAIN_ID,
+    domain: 6,
+    usdc: BASE_SEPOLIA_USDC,
+    tokenMessengerV2: BASE_SEPOLIA_TOKEN_MESSENGER_V2,
+  },
+  "eth-sepolia": {
+    chainId: ETH_SEPOLIA_CHAIN_ID,
+    domain: 0,
+    usdc: ETH_SEPOLIA_USDC,
+    tokenMessengerV2: ETH_SEPOLIA_TOKEN_MESSENGER_V2,
+  },
+};
+
+const rpcServerCache = new Map<string, rpc.Server>();
+
+function getRpcServer(rpcUrl: string): rpc.Server {
+  let cached = rpcServerCache.get(rpcUrl);
+  if (!cached) {
+    cached = new rpc.Server(rpcUrl);
+    rpcServerCache.set(rpcUrl, cached);
+  }
+  return cached;
+}
+
 export interface RouterConfigView {
   admin: string;
   messageTransmitter: string;
@@ -189,7 +224,7 @@ export function buildHookScVal(params: LandingHookParams): xdr.ScVal {
 }
 
 async function simulateRead(env: AppEnv, method: string, args: xdr.ScVal[]): Promise<unknown> {
-  const server = new rpc.Server(env.VITE_RPC_URL);
+  const server = getRpcServer(env.VITE_RPC_URL);
   const contract = new Contract(env.VITE_CONTRACT_ID);
   const dummyAccount = new Account(env.VITE_SIM_SOURCE, "0");
 
@@ -294,6 +329,9 @@ export async function checkIrisAttestation(
 
   const url = `${env.VITE_IRIS_API_URL}/${sourceDomain}?transactionHash=${encodeURIComponent(cleanHash)}`;
   const res = await fetch(url);
+  if (res.status === 404) {
+    return { status: "NOT_FOUND_YET", sourceDomain };
+  }
   if (!res.ok) {
     throw new Error(`Circle IRIS Sandbox returned HTTP ${res.status}`);
   }
@@ -352,10 +390,11 @@ export async function executeZeroXlmLandingTestnet(
     throw new Error(`Friendbot funding failed (HTTP ${fundRes.status})`);
   }
 
-  const server = new rpc.Server(env.VITE_RPC_URL);
+  const server = getRpcServer(env.VITE_RPC_URL);
   const account = await server.getAccount(kp.publicKey());
   const contract = new Contract(env.VITE_CONTRACT_ID);
 
+  // Ephemeral Friendbot keypairs have no USDC trustline, so request 0 fee to avoid MissingTrustline revert.
   const tx = new TransactionBuilder(account, {
     fee: BASE_FEE,
     networkPassphrase: env.VITE_NETWORK_PASSPHRASE,
@@ -366,7 +405,7 @@ export async function executeZeroXlmLandingTestnet(
         nativeToScVal(hexToBytes(params.messageHex), { type: "bytes" }),
         nativeToScVal(hexToBytes(params.attestationHex), { type: "bytes" }),
         new Address(kp.publicKey()).toScVal(),
-        nativeToScVal(parseUsdcToStroops(params.requestedFeeUsdc), { type: "i128" }),
+        nativeToScVal(0n, { type: "i128" }),
         buildHookScVal(params.hook),
       ),
     )
@@ -403,19 +442,39 @@ function padBytes32Hex(addrOrHex: string): string {
   return addrOrHex.replace(/^0x/i, "").toLowerCase().padStart(64, "0");
 }
 
+async function waitForEvmReceipt(eth: Eip1193Provider, txHash: string, timeoutMs = 60_000): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    const receipt = (await eth.request({
+      method: "eth_getTransactionReceipt",
+      params: [txHash],
+    })) as { status?: string } | null;
+    if (receipt) {
+      if (receipt.status === "0x1" || receipt.status === "1") {
+        return;
+      }
+      throw new Error(`Approval transaction reverted (${txHash}).`);
+    }
+    await new Promise((resolve) => setTimeout(resolve, 2000));
+  }
+  throw new Error(`Timed out waiting for approval receipt (${txHash}).`);
+}
+
 /**
- * Sends Base Sepolia USDC.approve + Circle TokenMessengerV2.depositForBurnWithHook via window.ethereum.
- * Pure TypeScript ABI encoding — zero extra npm dependencies.
+ * Sends ERC-20 USDC.approve (waiting for receipt) + Circle TokenMessengerV2.depositForBurnWithHook
+ * via window.ethereum on Base Sepolia (Domain 6) or Ethereum Sepolia (Domain 0).
  */
-export async function burnOnBaseSepoliaMetaMask(params: {
+export async function burnOnEvmMetaMask(params: {
+  network: EvmTestnetKey;
   amountUsdc: string;
   routerBytes32Hex: `0x${string}`;
   hookCommitmentHex: `0x${string}`;
-}): Promise<{ approveTxHash: string; burnTxHash: string }> {
+}): Promise<{ approveTxHash: string; burnTxHash: string; sourceDomain: number }> {
   const eth = (window as unknown as { ethereum?: Eip1193Provider }).ethereum;
   if (!eth) {
     throw new Error("MetaMask (window.ethereum) not detected in this browser.");
   }
+  const net = EVM_TESTNET_CONFIGS[params.network];
 
   const accounts = (await eth.request({ method: "eth_requestAccounts" })) as string[];
   const sender = accounts[0];
@@ -425,24 +484,30 @@ export async function burnOnBaseSepoliaMetaMask(params: {
 
   await eth.request({
     method: "wallet_switchEthereumChain",
-    params: [{ chainId: BASE_SEPOLIA_CHAIN_ID }],
+    params: [{ chainId: net.chainId }],
   });
 
-  // Base Sepolia USDC uses 6 decimals.
+  // EVM Testnet USDC uses 6 decimals.
   const amount6 = parseDecimalToUnits(params.amountUsdc, 6);
-  const maxFee6 = amount6 / 200n; // 0.5% CCTP fast-transfer headroom
+  if (amount6 <= 1n) {
+    throw new Error("Burn amount must be greater than 0.000001 USDC.");
+  }
+  const computedFee = amount6 / 200n; // 0.5% CCTP fast-transfer headroom
+  const maxFee6 = computedFee > 0n ? computedFee : 1n;
   const minFinality = 1000; // Fast Transfer threshold
 
   // ERC-20 approve(address,uint256) selector: 0x095ea7b3
   const approveData =
     "0x095ea7b3" +
-    padBytes32Hex(BASE_SEPOLIA_TOKEN_MESSENGER_V2) +
+    padBytes32Hex(net.tokenMessengerV2) +
     padWordHex(amount6);
 
   const approveTxHash = (await eth.request({
     method: "eth_sendTransaction",
-    params: [{ from: sender, to: BASE_SEPOLIA_USDC, data: approveData }],
+    params: [{ from: sender, to: net.usdc, data: approveData }],
   })) as string;
+
+  await waitForEvmReceipt(eth, approveTxHash);
 
   // depositForBurnWithHook(uint256,uint32,bytes32,address,bytes32,uint256,uint32,bytes)
   // Verified via Keccak-256: 0x779b432d
@@ -455,7 +520,7 @@ export async function burnOnBaseSepoliaMetaMask(params: {
     padWordHex(amount6) +
     padWordHex(27) +
     padBytes32Hex(params.routerBytes32Hex) +
-    padBytes32Hex(BASE_SEPOLIA_USDC) +
+    padBytes32Hex(net.usdc) +
     padBytes32Hex(params.routerBytes32Hex) +
     padWordHex(maxFee6) +
     padWordHex(minFinality) +
@@ -465,9 +530,22 @@ export async function burnOnBaseSepoliaMetaMask(params: {
 
   const burnTxHash = (await eth.request({
     method: "eth_sendTransaction",
-    params: [{ from: sender, to: BASE_SEPOLIA_TOKEN_MESSENGER_V2, data: burnData }],
+    params: [{ from: sender, to: net.tokenMessengerV2, data: burnData }],
   })) as string;
 
+  return { approveTxHash, burnTxHash, sourceDomain: net.domain };
+}
+
+/** Backwards-compatible Base Sepolia wrapper for `burnOnEvmMetaMask`. */
+export async function burnOnBaseSepoliaMetaMask(params: {
+  amountUsdc: string;
+  routerBytes32Hex: `0x${string}`;
+  hookCommitmentHex: `0x${string}`;
+}): Promise<{ approveTxHash: string; burnTxHash: string }> {
+  const { approveTxHash, burnTxHash } = await burnOnEvmMetaMask({
+    network: "base-sepolia",
+    ...params,
+  });
   return { approveTxHash, burnTxHash };
 }
 

@@ -14,6 +14,7 @@ use soroban_sdk::{
 use crate::cctp::{
     compute_capped_relayer_fee, compute_hook_commitment, parse_cctp_v2_message, validate_hook,
     validate_outbound_amount, verify_hook_commitment, BPS_DENOM, MESSAGE_V2_VERSION,
+    STELLAR_TO_EVM_DECIMAL_STEP,
 };
 use crate::types::{
     ClearRailError, DataKey, LandingAction, LandingHook, LandingPreview, LandingReceipt,
@@ -403,6 +404,13 @@ impl ClearRailRouter {
                 }
             }
             LandingAction::VaultDeposit(vault_addr) => {
+                if vault_addr == &self_addr
+                    || vault_addr == &cfg.usdc_token
+                    || vault_addr == &cfg.message_transmitter
+                    || vault_addr == &cfg.token_messenger
+                {
+                    return Err(ClearRailError::InvalidHookParams);
+                }
                 let pre_vault_bal = usdc.balance(&self_addr);
                 let live_until = env.ledger().sequence().saturating_add(10);
                 usdc.approve(&self_addr, vault_addr, &net_amount, &live_until);
@@ -574,7 +582,11 @@ impl ClearRailRouter {
         }
         caller.require_auth();
         validate_outbound_amount(amount)?;
-        if max_fee < 0 || max_fee >= amount || destination_domain == cfg.local_domain {
+        if max_fee < 0
+            || max_fee >= amount
+            || max_fee % STELLAR_TO_EVM_DECIMAL_STEP != 0
+            || destination_domain == cfg.local_domain
+        {
             return Err(ClearRailError::InvalidAmount);
         }
 
@@ -621,6 +633,9 @@ impl ClearRailRouter {
                 burn_args,
             );
         }
+
+        // Immediately clear any residual allowance granted to TokenMessengerMinterV2.
+        usdc.approve(&self_addr, &cfg.token_messenger, &0i128, &live_until);
 
         let mut stats = read_stats(&env);
         stats.total_bridge_outs = stats.total_bridge_outs.saturating_add(1);

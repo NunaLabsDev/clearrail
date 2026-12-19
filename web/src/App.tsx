@@ -2,11 +2,12 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { loadEnv } from "./env";
 import {
   type ActionKind,
+  type EvmTestnetKey,
   type IrisMessageStatus,
   type LandingPreviewView,
   type RouterConfigView,
   type RouterStatsView,
-  burnOnBaseSepoliaMetaMask,
+  burnOnEvmMetaMask,
   checkIrisAttestation,
   contractIdToBytes32Hex,
   encodeMuxedContractId,
@@ -35,6 +36,7 @@ export function App() {
   const [config, setConfig] = useState<RouterConfigView | null>(null);
   const [stats, setStats] = useState<RouterStatsView | null>(null);
   const [sourceDomain, setSourceDomain] = useState(6);
+  const [burnNetwork, setBurnNetwork] = useState<EvmTestnetKey>("base-sepolia");
   const [amountUsdc, setAmountUsdc] = useState("100");
   const [recipient, setRecipient] = useState(env.VITE_SIM_SOURCE);
   const [action, setAction] = useState<ActionKind>("Split");
@@ -125,22 +127,23 @@ export function App() {
     }
   }
 
-  async function handleBaseSepoliaBurn() {
+  async function handleEvmBurn() {
     if (!preview) return;
     setBurnLoading(true);
     setError(null);
     setBurnTxHash(null);
     try {
-      const { burnTxHash: tx } = await burnOnBaseSepoliaMetaMask({
+      const { burnTxHash: tx, sourceDomain: domain } = await burnOnEvmMetaMask({
+        network: burnNetwork,
         amountUsdc,
         routerBytes32Hex: routerBytes32,
         hookCommitmentHex: preview.hookCommitmentHex as `0x${string}`,
       });
       setBurnTxHash(tx);
-      setSourceDomain(6);
+      setSourceDomain(domain);
       setIrisTxHash(tx);
     } catch (e) {
-      setError(e instanceof Error ? e.message : "Base Sepolia burn failed");
+      setError(e instanceof Error ? e.message : "EVM burn failed");
     } finally {
       setBurnLoading(false);
     }
@@ -359,16 +362,28 @@ destinationCaller: "${routerBytes32}"
 hookData (36B):    "${preview.hookCommitmentHex}" // "CRV1" || sha256(hook)`}</pre>
 
             <div className="inline-row spaced-top">
+              <select
+                aria-label="MetaMask burn network"
+                value={burnNetwork}
+                onChange={(e) => setBurnNetwork(e.target.value as EvmTestnetKey)}
+              >
+                <option value="base-sepolia">Base Sepolia (Domain 6)</option>
+                <option value="eth-sepolia">Ethereum Sepolia (Domain 0)</option>
+              </select>
               <button
                 className="btn-secondary"
                 disabled={burnLoading}
-                onClick={() => void handleBaseSepoliaBurn()}
+                onClick={() => void handleEvmBurn()}
               >
-                {burnLoading ? "Sending MetaMask Tx..." : "Burn on Base Sepolia (MetaMask)"}
+                {burnLoading
+                  ? "Sending MetaMask Tx..."
+                  : burnNetwork === "base-sepolia"
+                    ? "Burn on Base Sepolia (MetaMask)"
+                    : "Burn on Ethereum Sepolia (MetaMask)"}
               </button>
               {burnTxHash && (
                 <span className="muted">
-                  Base Sepolia Tx: <code>{burnTxHash.slice(0, 14)}...{burnTxHash.slice(-8)}</code>
+                  Burn Tx: <code>{burnTxHash.slice(0, 14)}...{burnTxHash.slice(-8)}</code>
                 </span>
               )}
             </div>

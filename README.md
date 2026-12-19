@@ -35,7 +35,7 @@ Circle CCTP V2 is live on Stellar (`Domain 27`), eliminating wrapped-token bridg
 | :--- | :--- |
 | **Network** | Stellar Testnet (`Test SDF Network ; September 2015`, Protocol 30 "Bell") |
 | **ClearRailRouter v0.2.0** | `CBHAWPCQ5464HSE33MWMQYPLJ2T7T5L3HEQ4S5IXQFFQ33PIST2LGZRK` |
-| **Router WASM SHA-256** | `cffabde62ab3796f4cf288adccc917c5fea44fb9abd8a6690321aad6bfbf6065` (`27,025 B`, `soroban-sdk 30.0.0`) |
+| **Router WASM SHA-256** | `3402d744ab4b37deb68eae52160f2c5eae5b642cee1e9994820df834a928264b` (`27,152 B`, `soroban-sdk 30.0.0`, upgraded in-place [`a1645dc3...f37`](https://stellar.expert/explorer/testnet/tx/a1645dc38b7683e563c858a20869e03c050dbc743e634219ba0b76e45ba89f37)) |
 | **ClearRailDemoVault** | `CCND5JXZKLNTPBHZQWGHESF2K2NDY2AKCZEXX4BIVS4Z7L6Q7RUN6ZT5` |
 | **Demo Vault WASM SHA-256** | `ee81176045ac9dcf64888035ed2627c2cbaf91874e0a3830077734db302ffe2e` (`4,501 B`) |
 | **Circle MessageTransmitterV2** | `CBJ6MTCKKZG73PMDZCJMSFRD7DQEMI4FKDH7CGDSV4W6FHCRBCQAVVJY` |

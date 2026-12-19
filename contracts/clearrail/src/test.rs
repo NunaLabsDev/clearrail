@@ -751,6 +751,60 @@ fn outbound_bridge_branches_empty_vs_non_empty_hook_and_enforces_dust_guard() {
 
     assert_eq!(client.get_stats().total_bridge_outs, 2);
     assert_eq!(client.get_stats().total_volume_out, 200_000_000);
+
+    // Non-divisible max_fee (loses 3 stroops on 7->6 conversion) must be rejected.
+    let bad_fee = client.try_bridge_out(
+        &caller,
+        &100_000_000i128,
+        &6u32,
+        &BytesN::from_array(&env, &[0x11; 32]),
+        &BytesN::from_array(&env, &[0x00; 32]),
+        &100_003i128,
+        &1000u32,
+        &Bytes::new(&env),
+    );
+    assert!(bad_fee.is_err());
+}
+
+#[test]
+fn vault_deposit_rejects_protocol_contract_targets() {
+    let env = Env::default();
+    let (client, router_id, _admin, usdc_addr, mt_id, tm_id) = setup_router(&env, 50_000_000);
+    let router_b32 = addr_to_bytes32(&env, &router_id);
+    let user = Address::generate(&env);
+    let relayer = Address::generate(&env);
+
+    env.mock_all_auths();
+    for (idx, forbidden) in [router_id.clone(), usdc_addr, mt_id, tm_id]
+        .into_iter()
+        .enumerate()
+    {
+        let hook = LandingHook {
+            recipient: MuxedAddress::from(user.clone()),
+            action: LandingAction::VaultDeposit(forbidden),
+            max_relayer_fee: 0,
+            memo_id: idx as u64,
+        };
+        let comm = client.compute_commitment(&hook);
+        let msg = build_cctp_v2_message(
+            &env,
+            1,
+            0,
+            STELLAR_CCTP_DOMAIN,
+            idx as u8 + 10,
+            router_b32,
+            router_b32,
+            &comm,
+        );
+        let res = client.try_execute_landing(
+            &msg,
+            &Bytes::from_slice(&env, &[0x42; 65]),
+            &relayer,
+            &0i128,
+            &hook,
+        );
+        assert!(res.is_err());
+    }
 }
 
 // -----------------------------------------------------------------------------

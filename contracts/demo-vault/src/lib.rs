@@ -83,6 +83,7 @@ impl ClearRailDemoVault {
         beneficiary: Address,
         amount: i128,
     ) -> Result<i128, VaultError> {
+        from.require_auth();
         if amount <= 0 {
             return Err(VaultError::InvalidAmount);
         }
@@ -129,10 +130,15 @@ impl ClearRailDemoVault {
         if amount > prev {
             return Err(VaultError::InsufficientBalance);
         }
-        env.storage().persistent().set(&key, &(prev - amount));
-        env.storage()
-            .persistent()
-            .extend_ttl(&key, TTL_THRESHOLD, TTL_EXTEND_TO);
+        let next_bal = prev - amount;
+        if next_bal == 0 {
+            env.storage().persistent().remove(&key);
+        } else {
+            env.storage().persistent().set(&key, &next_bal);
+            env.storage()
+                .persistent()
+                .extend_ttl(&key, TTL_THRESHOLD, TTL_EXTEND_TO);
+        }
 
         let total: i128 = env
             .storage()
@@ -220,5 +226,36 @@ mod test {
             TokenClient::new(&env, &usdc_addr).balance(&user),
             100_000_000
         );
+    }
+
+    #[test]
+    fn deposit_requires_from_auth_and_full_withdraw_cleans_storage() {
+        let env = Env::default();
+        let issuer = Address::generate(&env);
+        let usdc_sac = env.register_stellar_asset_contract_v2(issuer);
+        let usdc_addr = usdc_sac.address();
+        let vault_id = env.register(ClearRailDemoVault, (&usdc_addr,));
+        let vault = ClearRailDemoVaultClient::new(&env, &vault_id);
+
+        let router = Address::generate(&env);
+        let user = Address::generate(&env);
+        env.mock_all_auths();
+        StellarAssetClient::new(&env, &usdc_addr).mint(&router, &100_000_000);
+        TokenClient::new(&env, &usdc_addr).approve(&router, &vault_id, &100_000_000, &100);
+
+        // Unauthorized third-party deposit must fail without `from` auth.
+        env.mock_auths(&[]);
+        assert!(vault.try_deposit(&router, &user, &50_000_000).is_err());
+
+        // Authorized deposit followed by full withdrawal removes the persistent balance entry.
+        env.mock_all_auths();
+        vault.deposit(&router, &user, &100_000_000);
+        vault.withdraw(&user, &100_000_000);
+        assert_eq!(vault.balance_of(&user), 0);
+        assert_eq!(vault.total_deposits(), 0);
+        let key = DataKey::Balance(user);
+        env.as_contract(&vault_id, || {
+            assert!(!env.storage().persistent().has(&key));
+        });
     }
 }
