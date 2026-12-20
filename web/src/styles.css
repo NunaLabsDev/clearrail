@@ -935,6 +935,53 @@ select {
   font-size: 13px;
 }
 
+.why-box {
+  padding: 12px 14px;
+  border-radius: 12px;
+  background: rgba(165, 139, 224, 0.12);
+  border: 1px solid rgba(165, 139, 224, 0.3);
+  font-size: 13.5px;
+  color: var(--text);
+  line-height: 1.5;
+}
+
+.wallet-explain {
+  margin: 2px 0 0;
+  font-size: 12px;
+  color: var(--muted);
+  line-height: 1.45;
+}
+
+.mini-options {
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: rgba(11, 20, 51, 0.48);
+}
+
+.mini-options > summary {
+  padding: 10px 14px;
+  min-height: 44px;
+  display: flex;
+  align-items: center;
+  cursor: pointer;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--lavender);
+}
+
+.mini-options-body {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 0 14px 14px;
+}
+
+.dev-section-divider {
+  margin-top: 20px;
+  padding-top: 18px;
+  border-top: 1px solid var(--border);
+}
+
 /* Status pills & alerts */
 .pill-ok {
   font-size: 12px;
