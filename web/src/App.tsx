@@ -31,6 +31,20 @@ import {
   runSecurityAttackTest,
   simulateLandingOnChain,
 } from "./clearrail";
+import {
+  type DemoWalletsStatus,
+  type InboundPresetMode,
+  type LiveInboundRunState,
+  type LiveMachineRunState,
+  type SignerMode,
+  createInitialInboundState,
+  createInitialLiveMachineState,
+  fetchDemoWalletsStatus,
+  runLiveInboundMachine,
+  runLiveTestnetMachine,
+} from "./live-machine";
+
+type LabTab = "inbound" | "outbound" | "errors";
 
 const SOURCE_CHAINS = [
   { label: "Base Sepolia", domain: 6 },
@@ -92,11 +106,36 @@ const PRESETS: PresetDef[] = [
   },
 ];
 
+const INBOUND_AMOUNTS: Array<"0.10" | "0.25" | "0.50"> = ["0.10", "0.25", "0.50"];
+
+const INBOUND_MODES: Array<{ id: InboundPresetMode; label: string; desc: string }> = [
+  {
+    id: "split-failsafe",
+    label: "80/20 Split + Fail-Safe Escrow",
+    desc: "20% targets GDOM...RIEH (no trustline) → triggers live ClaimableCredit escrow.",
+  },
+  {
+    id: "vault-deposit",
+    label: "Auto-Deposit to Vault",
+    desc: "Deposits net USDC directly into ClearRailDemoVault in the same transaction.",
+  },
+  {
+    id: "direct-classic",
+    label: "Direct to Stellar Wallet",
+    desc: "Sends net USDC directly to primary demo wallet GBGB...WNPJ (0 XLM paid by receiver).",
+  },
+];
+
 interface ProofCheckState {
   status: "idle" | "checking" | "verified" | "error";
   irisStatus?: string;
   receipt?: LandingReceiptView | null;
   error?: string;
+}
+
+function shortAddr(addr: string): string {
+  if (addr.length <= 16) return addr;
+  return `${addr.slice(0, 6)}...${addr.slice(-4)}`;
 }
 
 export function App() {
@@ -109,8 +148,28 @@ export function App() {
   const [config, setConfig] = useState<RouterConfigView | null>(null);
   const [stats, setStats] = useState<RouterStatsView | null>(null);
   const [rates, setRates] = useState<ReflectorRatesView | null>(null);
+  const [wallets, setWallets] = useState<DemoWalletsStatus | null>(null);
+  const [walletsLoading, setWalletsLoading] = useState(false);
   const [currency, setCurrency] = useState<DisplayCurrency>("USD");
+  const [activeTab, setActiveTab] = useState<LabTab>("inbound");
 
+  // Inbound (IDA: Sepolia -> Stellar) Live Machine
+  const [inboundAmount, setInboundAmount] = useState<"0.10" | "0.25" | "0.50">("0.10");
+  const [inboundMode, setInboundMode] = useState<InboundPresetMode>("split-failsafe");
+  const [inboundState, setInboundState] = useState<LiveInboundRunState>(() =>
+    createInitialInboundState("0.10", "split-failsafe"),
+  );
+
+  // Outbound (VUELTA: Stellar Passkey C... -> Sepolia / Base) Live Machine
+  const [machineDest, setMachineDest] = useState<0 | 6>(0);
+  const [machineMode, setMachineMode] = useState<SignerMode>("instant-p256");
+  const [machineAmount, setMachineAmount] = useState("1");
+  const [machineEvmRecipient, setMachineEvmRecipient] = useState(env.VITE_DEFAULT_EVM_RECIPIENT);
+  const [machineState, setMachineState] = useState<LiveMachineRunState>(() =>
+    createInitialLiveMachineState("instant-p256", "1", env.VITE_DEFAULT_EVM_RECIPIENT, 0),
+  );
+
+  // Inbound Simulator & Developer Drawer
   const [activePreset, setActivePreset] = useState<PresetId>("send-home");
   const [sourceDomain, setSourceDomain] = useState(6);
   const [burnNetwork, setBurnNetwork] = useState<EvmTestnetKey>("base-sepolia");
@@ -136,27 +195,35 @@ export function App() {
   const [landingLoading, setLandingLoading] = useState(false);
   const [landingResult, setLandingResult] = useState<{ hash: string; via: string } | null>(null);
   const [devError, setDevError] = useState<string | null>(null);
-
   const [bridgeOutInput, setBridgeOutInput] = useState("25.0000000");
 
+  // Attacks & Historical Proofs
   const [attackResults, setAttackResults] = useState<Partial<Record<AttackTestId, AttackTestResult>>>({});
   const [attackRunning, setAttackRunning] = useState<Partial<Record<AttackTestId, boolean>>>({});
   const [runningAllAttacks, setRunningAllAttacks] = useState(false);
-
   const [proofChecks, setProofChecks] = useState<Record<string, ProofCheckState>>({});
   const [verifyingAllProofs, setVerifyingAllProofs] = useState(false);
 
   const initialSimDone = useRef(false);
 
+  const refreshWallets = useCallback(async () => {
+    setWalletsLoading(true);
+    const data = await fetchDemoWalletsStatus();
+    if (data) setWallets(data);
+    setWalletsLoading(false);
+  }, []);
+
   const refreshMeta = useCallback(async () => {
-    const [cfgRes, stRes, rateRes] = await Promise.allSettled([
+    const [cfgRes, stRes, rateRes, walletsRes] = await Promise.allSettled([
       fetchRouterConfig(env),
       fetchRouterStats(env),
       fetchReflectorRates(env),
+      fetchDemoWalletsStatus(),
     ]);
     if (cfgRes.status === "fulfilled") setConfig(cfgRes.value);
     if (stRes.status === "fulfilled") setStats(stRes.value);
     if (rateRes.status === "fulfilled") setRates(rateRes.value);
+    if (walletsRes.status === "fulfilled" && walletsRes.value) setWallets(walletsRes.value);
   }, [env]);
 
   const runSimulation = useCallback(
@@ -171,24 +238,17 @@ export function App() {
     }) => {
       setSimLoading(true);
       setSimError(null);
-      const nextAmount = override?.grossAmountUsdc ?? amountUsdc;
-      const nextAction = override?.action ?? action;
-      const nextRecipient = (override?.recipient ?? recipient).trim();
-      const nextSplitPct = override?.splitPct ?? splitPct;
-      const nextMemo = (override?.memoId ?? memoId).trim() || "0";
-      const nextReqFee = override?.requestedFee ?? requestedFee;
-      const nextMaxFee = override?.maxFee ?? maxRelayerFee;
       try {
         const res = await simulateLandingOnChain(env, {
-          grossAmountUsdc: nextAmount,
-          requestedRelayerFeeUsdc: nextReqFee,
-          maxRelayerFeeUsdc: nextMaxFee,
-          recipient: nextRecipient,
-          action: nextAction,
+          grossAmountUsdc: override?.grossAmountUsdc ?? amountUsdc,
+          requestedRelayerFeeUsdc: override?.requestedFee ?? requestedFee,
+          maxRelayerFeeUsdc: override?.maxFee ?? maxRelayerFee,
+          recipient: (override?.recipient ?? recipient).trim(),
+          action: override?.action ?? action,
           splitTreasury: splitTreasury.trim(),
-          splitPrimaryBps: Math.min(9900, Math.max(100, Math.round(nextSplitPct * 100))),
+          splitPrimaryBps: Math.min(9900, Math.max(100, Math.round((override?.splitPct ?? splitPct) * 100))),
           vaultAddress: vaultAddress.trim(),
-          memoId: BigInt(nextMemo),
+          memoId: BigInt((override?.memoId ?? memoId).trim() || "0"),
         });
         setPreview(res);
       } catch (e) {
@@ -218,8 +278,7 @@ export function App() {
     try {
       const stroops = parseUsdcToStroops(bridgeOutInput);
       const valid = stroops > 0n && stroops % 10n === 0n;
-      const dust = stroops % 10n;
-      return { valid, stroops, dust, err: null as string | null };
+      return { valid, stroops, dust: stroops % 10n, err: null as string | null };
     } catch (e) {
       return {
         valid: false,
@@ -229,6 +288,40 @@ export function App() {
       };
     }
   }, [bridgeOutInput]);
+
+  async function handleLaunchInbound() {
+    const finalState = await runLiveInboundMachine(
+      env,
+      {
+        amountUsdc: inboundAmount,
+        mode: inboundMode,
+        smartAccountAddress: machineState.smartAccountAddress,
+      },
+      (snap) => setInboundState(snap),
+    );
+    setInboundState(finalState);
+    await refreshMeta();
+  }
+
+  async function handleLaunchOutbound() {
+    const finalState = await runLiveTestnetMachine(
+      env,
+      {
+        mode: machineMode,
+        amountUsdc: machineAmount,
+        evmRecipient: machineEvmRecipient,
+        destinationDomain: machineDest,
+      },
+      (snap) => setMachineState(snap),
+    );
+    setMachineState(finalState);
+    await refreshMeta();
+  }
+
+  function handleSelectDest(domain: 0 | 6) {
+    setMachineDest(domain);
+    setMachineState(createInitialLiveMachineState(machineMode, machineAmount, machineEvmRecipient, domain));
+  }
 
   function handleSelectPreset(preset: PresetDef) {
     setActivePreset(preset.id);
@@ -259,8 +352,7 @@ export function App() {
   function handleUseMuxedW() {
     try {
       const mId = BigInt(memoId.trim() || "20261221");
-      const wAddr = encodeMuxedContractId(env.VITE_DEMO_VAULT_ID, mId);
-      setRecipient(wAddr);
+      setRecipient(encodeMuxedContractId(env.VITE_DEMO_VAULT_ID, mId));
       setAction("Direct");
       setDevError(null);
     } catch (e) {
@@ -296,8 +388,7 @@ export function App() {
     setDevError(null);
     setLandingResult(null);
     try {
-      const st = await checkIrisAttestation(env, sourceDomain, irisTxHash);
-      setIrisStatus(st);
+      setIrisStatus(await checkIrisAttestation(env, sourceDomain, irisTxHash));
     } catch (e) {
       setDevError(e instanceof Error ? e.message : "IRIS Sandbox lookup failed");
     } finally {
@@ -354,9 +445,7 @@ export function App() {
   async function handleVerifyAllProofs() {
     setVerifyingAllProofs(true);
     const initial: Record<string, ProofCheckState> = {};
-    for (const p of VERIFIED_PROOFS) {
-      initial[p.id] = { status: "checking" };
-    }
+    for (const p of VERIFIED_PROOFS) initial[p.id] = { status: "checking" };
     setProofChecks(initial);
 
     await Promise.allSettled(
@@ -392,123 +481,741 @@ export function App() {
     () => ATTACK_SPECS.filter((s) => attackResults[s.id]?.passed).length,
     [attackResults],
   );
-
   const selectedChainLabel =
     SOURCE_CHAINS.find((c) => c.domain === sourceDomain)?.label ?? `Domain ${sourceDomain}`;
-
   const fmtAmount = (stroops: bigint) => formatInCurrency(stroops, currency, rates);
+  const isFiatAvailable = (c: DisplayCurrency) => c === "USD" || Boolean(rates?.fxUsdPerUnit14[c]);
 
-  const isFiatAvailable = (c: DisplayCurrency) =>
-    c === "USD" || Boolean(rates?.fxUsdPerUnit14[c]);
+  const anyInboundModeOptions = machineState.smartAccountAddress
+    ? [
+        ...INBOUND_MODES,
+        {
+          id: "direct-smart" as InboundPresetMode,
+          label: `Direct to Session Passkey (${shortAddr(machineState.smartAccountAddress)})`,
+          desc: "Delivers Sepolia USDC straight into the C... Smart Account you just deployed.",
+        },
+      ]
+    : INBOUND_MODES;
 
   return (
     <div className="shell">
       <header className="hero">
         <div className="hero-top">
-          <span className="status-pill">Live on Stellar Testnet · No Wallet Required</span>
+          <span className="status-pill">Live Two-Way Testnet Lab · Zero Secrets Exposed</span>
         </div>
         <h1>ClearRail</h1>
         <p className="hero-lead">
-          Move digital dollars (USDC) from Ethereum or Base to Stellar — no gas setup, automatic splits,
-          and unbreakable safety rails.
+          Send real digital dollars (USDC) <strong>back and forth</strong> between Ethereum Sepolia
+          and Stellar Testnet — zero gas setup, automatic splits, fail-safe escrow, and Passkey Smart
+          Accounts.
         </p>
-        <div className="eco-strip">
-          <span className="eco-chip">Circle CCTP V2 · Native USDC</span>
-          <span className="eco-chip">Reflector · On-Chain FX &amp; Gas Oracle</span>
-          <span className="eco-chip">Passkey Smart Accounts Ready</span>
-        </div>
-        <div className="cta-row">
-          <a className="btn btn-cta" href="#simulator">
-            Try Live Simulator
-          </a>
-          <a className="btn btn-glass" href="#security">
-            Try to Break It
-          </a>
+
+        <div className="oracle-bar">
+          <span>
+            <strong>Reflector Live:</strong> XLM{" "}
+            <span className="num">{formatXlmUsd(rates?.xlmUsd14 ?? null)}</span>
+          </span>
+          <span className="dot-sep" aria-hidden="true">
+            ·
+          </span>
+          <span>
+            Sponsored Gas: <span className="num">{estimateGasUsd(rates?.xlmUsd14 ?? null)}</span>{" "}
+            (receiver pays <strong>$0 XLM</strong>)
+          </span>
+          <div className="currency-switch" role="group" aria-label="Display currency from Reflector FX">
+            {CURRENCIES.map((c) => (
+              <button
+                key={c}
+                type="button"
+                disabled={!isFiatAvailable(c)}
+                className={currency === c ? "curr-pill curr-pill-active" : "curr-pill"}
+                onClick={() => setCurrency(c)}
+              >
+                {c}
+              </button>
+            ))}
+          </div>
         </div>
       </header>
 
       <main>
+        {/* LIVE TESTNET DEMO WALLETS STRIP */}
+        <section className="wallets-strip" aria-label="Live Testnet demo wallets">
+          <article className="wallet-card">
+            <div className="wallet-head">
+              <span className="preset-tag">Ethereum Sepolia · Domain 0</span>
+              <span className="pill-idle">Keys Secured Server-Side</span>
+            </div>
+            <div className="wallet-addr num">
+              {wallets ? shortAddr(wallets.sepolia.address) : "0xc51f...5B91"}
+            </div>
+            <div className="wallet-bals num">
+              <strong>{wallets ? `${wallets.sepolia.usdc} USDC` : "—"}</strong>
+              <span className="dot-sep">·</span>
+              <span className="muted">{wallets ? `${wallets.sepolia.eth} ETH` : "—"}</span>
+            </div>
+            <div className="wallet-links">
+              <a
+                className="subtle-link"
+                href={
+                  wallets?.sepolia.explorerUrl ??
+                  `https://sepolia.etherscan.io/address/${env.VITE_DEFAULT_EVM_RECIPIENT}`
+                }
+                target="_blank"
+                rel="noreferrer"
+              >
+                Sepolia Etherscan ↗
+              </a>
+              <span className="muted">Never sent to browser</span>
+            </div>
+          </article>
+
+          <article className="wallet-card">
+            <div className="wallet-head">
+              <span className="preset-tag">Stellar Testnet · Domain 27</span>
+              <button
+                type="button"
+                className="refresh-btn"
+                disabled={walletsLoading}
+                onClick={() => void refreshWallets()}
+              >
+                {walletsLoading ? "Updating..." : "Refresh Balances"}
+              </button>
+            </div>
+            <div className="wallet-row">
+              <div>
+                <div className="wallet-label">Primary (Has USDC Trustline)</div>
+                <div className="wallet-addr num">{shortAddr(env.VITE_SIM_SOURCE)}</div>
+              </div>
+              <div className="wallet-right num">
+                <strong>{wallets ? `${wallets.stellarPrimary.usdc} USDC` : "—"}</strong>
+                <span className="muted">{wallets ? `${wallets.stellarPrimary.xlm} XLM` : "—"}</span>
+              </div>
+            </div>
+            <div className="wallet-row">
+              <div>
+                <div className="wallet-label">Secondary (No Trustline · Escrow Test)</div>
+                <div className="wallet-addr num">{shortAddr(env.VITE_DEMO_SECONDARY_RECIPIENT)}</div>
+              </div>
+              <div className="wallet-right num">
+                <span className="pill-danger-sm">
+                  {wallets?.stellarSecondary.hasUsdcTrustline ? "Trustline OK" : "No Trustline"}
+                </span>
+                <span className="muted">{wallets ? `${wallets.stellarSecondary.xlm} XLM` : "—"}</span>
+              </div>
+            </div>
+            {machineState.smartAccountAddress && (
+              <div className="wallet-row">
+                <div>
+                  <div className="wallet-label">Session Passkey Smart Account (C...)</div>
+                  <div className="wallet-addr num">{shortAddr(machineState.smartAccountAddress)}</div>
+                </div>
+                <a
+                  className="subtle-link"
+                  href={`https://lab.stellar.org/r/testnet/contract/${machineState.smartAccountAddress}`}
+                  target="_blank"
+                  rel="noreferrer"
+                >
+                  Inspect C... ↗
+                </a>
+              </div>
+            )}
+            <div className="wallet-links">
+              <a
+                className="subtle-link"
+                href={`https://stellar.expert/explorer/testnet/account/${env.VITE_SIM_SOURCE}`}
+                target="_blank"
+                rel="noreferrer"
+              >
+                Primary Explorer ↗
+              </a>
+              <a
+                className="subtle-link"
+                href={`https://stellar.expert/explorer/testnet/account/${env.VITE_DEMO_SECONDARY_RECIPIENT}`}
+                target="_blank"
+                rel="noreferrer"
+              >
+                Secondary Explorer ↗
+              </a>
+            </div>
+          </article>
+        </section>
+
+        {/* 3-TAB TWO-WAY LIVE LAB */}
+        <section id="live-lab" className="panel panel-highlight">
+          <div className="tab-bar" role="tablist" aria-label="Live cross-chain lab modes">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeTab === "inbound"}
+              className={activeTab === "inbound" ? "tab-btn tab-btn-active" : "tab-btn"}
+              onClick={() => setActiveTab("inbound")}
+            >
+              Sepolia → Stellar (Inbound)
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeTab === "outbound"}
+              className={activeTab === "outbound" ? "tab-btn tab-btn-active" : "tab-btn"}
+              onClick={() => setActiveTab("outbound")}
+            >
+              Stellar Passkey C... → EVM (Return)
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeTab === "errors"}
+              className={activeTab === "errors" ? "tab-btn tab-btn-active" : "tab-btn"}
+              onClick={() => setActiveTab("errors")}
+            >
+              Live Errors &amp; VM Traces
+            </button>
+          </div>
+
+          {activeTab === "inbound" && (
+            <div className="tab-body">
+              <div className="section-head">
+                <div>
+                  <h2>Real Inbound Transfer: Ethereum Sepolia → Stellar</h2>
+                  <p className="muted">
+                    Burns real USDC from the pre-funded Sepolia demo wallet (server-side secret,
+                    capped at $0.50), polls Circle IRIS V2 live, and settles atomically on Stellar
+                    with <strong>0 XLM</strong> paid by the recipient.
+                  </p>
+                </div>
+              </div>
+
+              <div className="machine-controls">
+                <div className="field">
+                  <span>Amount to Send from Sepolia</span>
+                  <div className="chip-row">
+                    {INBOUND_AMOUNTS.map((amt) => (
+                      <button
+                        key={amt}
+                        type="button"
+                        disabled={inboundState.running}
+                        className={inboundAmount === amt ? "amt-chip amt-chip-active" : "amt-chip"}
+                        onClick={() => setInboundAmount(amt)}
+                      >
+                        ${amt} USDC
+                      </button>
+                    ))}
+                  </div>
+                  <span className="muted num">
+                    {formatInCurrency(
+                      BigInt(Math.round(Number(inboundAmount) * 10_000_000)),
+                      currency,
+                      rates,
+                    )}{" "}
+                    via Reflector FX
+                  </span>
+                </div>
+
+                <div className="field-action">
+                  <button
+                    type="button"
+                    className="btn btn-cta"
+                    disabled={inboundState.running}
+                    onClick={() => void handleLaunchInbound()}
+                  >
+                    {inboundState.running
+                      ? "Bridging Sepolia → Stellar..."
+                      : `Send Real $${inboundAmount} USDC: Sepolia → Stellar`}
+                  </button>
+                </div>
+              </div>
+
+              <div className="preset-grid spaced-top">
+                {anyInboundModeOptions.map((m) => (
+                  <button
+                    key={m.id}
+                    type="button"
+                    disabled={inboundState.running}
+                    className={
+                      inboundMode === m.id ? "preset-card preset-card-active" : "preset-card"
+                    }
+                    onClick={() => setInboundMode(m.id)}
+                  >
+                    <div className="preset-title">{m.label}</div>
+                    <p className="preset-caption">{m.desc}</p>
+                  </button>
+                ))}
+              </div>
+
+              {inboundState.error && <div className="alert-error spaced-top">{inboundState.error}</div>}
+
+              <div className="pipeline" aria-live="polite">
+                {inboundState.stages.map((stage) => (
+                  <div
+                    key={stage.id}
+                    className={
+                      stage.status === "done"
+                        ? "stage-row stage-done"
+                        : stage.status === "running"
+                          ? "stage-row stage-active"
+                          : stage.status === "error"
+                            ? "stage-row stage-error"
+                            : "stage-row"
+                    }
+                  >
+                    <div className="stage-copy">
+                      <div className="stage-title">{stage.title}</div>
+                      <div className="muted">{stage.detail ?? stage.subtitle}</div>
+                      <div className="stage-links">
+                        {stage.txHash && stage.externalUrl && (
+                          <a
+                            className="subtle-link num"
+                            href={stage.externalUrl}
+                            target="_blank"
+                            rel="noreferrer"
+                          >
+                            Tx {shortAddr(stage.txHash)} ↗
+                          </a>
+                        )}
+                        {!stage.txHash && stage.externalUrl && (
+                          <a
+                            className="subtle-link"
+                            href={stage.externalUrl}
+                            target="_blank"
+                            rel="noreferrer"
+                          >
+                            Inspect ↗
+                          </a>
+                        )}
+                      </div>
+                    </div>
+                    <span
+                      className={
+                        stage.status === "done"
+                          ? "pill-ok"
+                          : stage.status === "running"
+                            ? "pill-gold"
+                            : stage.status === "error"
+                              ? "pill-danger"
+                              : "pill-idle"
+                      }
+                    >
+                      {stage.status === "done"
+                        ? "Confirmed"
+                        : stage.status === "running"
+                          ? "Running"
+                          : stage.status === "error"
+                            ? "Error"
+                            : "Waiting"}
+                    </span>
+                  </div>
+                ))}
+              </div>
+
+              {inboundState.landingsAfter !== undefined && inboundState.landingsBefore !== undefined && (
+                <div className="diff-grid spaced-top">
+                  <div className="diff-card">
+                    <span className="muted">total_landings</span>
+                    <strong className="num ok-text">
+                      {inboundState.landingsBefore.toString()} →{" "}
+                      {inboundState.landingsAfter.toString()}
+                    </strong>
+                  </div>
+                  <div className="diff-card">
+                    <span className="muted">ClaimableCredit Escrow</span>
+                    <strong className="num">
+                      {inboundState.claimableBefore !== undefined &&
+                      inboundState.claimableAfter !== undefined
+                        ? `${formatUsdc7(inboundState.claimableBefore)} → ${formatUsdc7(inboundState.claimableAfter)}`
+                        : "—"}
+                    </strong>
+                  </div>
+                  <div className="diff-card">
+                    <span className="muted">fallback_used</span>
+                    <strong className="num">
+                      {inboundState.receiptFallbackUsed === undefined
+                        ? "—"
+                        : inboundState.receiptFallbackUsed
+                          ? "true (Escrowed Safely)"
+                          : "false (Delivered)"}
+                    </strong>
+                  </div>
+                  <div className="diff-card">
+                    <span className="muted">Total Run Time</span>
+                    <strong className="num">
+                      {inboundState.elapsedMs !== undefined
+                        ? `${(inboundState.elapsedMs / 1000).toFixed(1)}s`
+                        : "—"}
+                    </strong>
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+
+          {activeTab === "outbound" && (
+            <div className="tab-body">
+              <div className="section-head">
+                <div>
+                  <h2>Real Return Transfer: Stellar Passkey (C...) → EVM</h2>
+                  <p className="muted">
+                    Deploys a real CAP-46 <code>AstroSmartAccount</code> (same WASM used by{" "}
+                    <a
+                      className="subtle-link"
+                      href="https://t.me/AstroNunaWalletBot/wallet"
+                      target="_blank"
+                      rel="noreferrer"
+                    >
+                      AstroWallet ↗
+                    </a>
+                    ), swaps XLM → USDC on SDEX, signs <code>bridge_out</code> inside{" "}
+                    <code>__check_auth</code>, and auto-mints back onto Ethereum Sepolia.
+                  </p>
+                </div>
+              </div>
+
+              <div className="controls-pair">
+                <div className="mode-switch" role="group" aria-label="Destination chain">
+                  <button
+                    type="button"
+                    disabled={machineState.running}
+                    className={machineDest === 0 ? "curr-pill curr-pill-active" : "curr-pill"}
+                    onClick={() => handleSelectDest(0)}
+                  >
+                    Ethereum Sepolia (Auto-Mints Back!)
+                  </button>
+                  <button
+                    type="button"
+                    disabled={machineState.running}
+                    className={machineDest === 6 ? "curr-pill curr-pill-active" : "curr-pill"}
+                    onClick={() => handleSelectDest(6)}
+                  >
+                    Base Sepolia (Domain 6)
+                  </button>
+                </div>
+
+                <div className="mode-switch" role="group" aria-label="Passkey signing mode">
+                  <button
+                    type="button"
+                    disabled={machineState.running}
+                    className={
+                      machineMode === "instant-p256" ? "curr-pill curr-pill-active" : "curr-pill"
+                    }
+                    onClick={() => setMachineMode("instant-p256")}
+                  >
+                    Instant Passkey (Browser)
+                  </button>
+                  <button
+                    type="button"
+                    disabled={machineState.running}
+                    className={
+                      machineMode === "hardware-passkey" ? "curr-pill curr-pill-active" : "curr-pill"
+                    }
+                    onClick={() => setMachineMode("hardware-passkey")}
+                  >
+                    Hardware Passkey (Fingerprint)
+                  </button>
+                </div>
+              </div>
+
+              <div className="machine-controls spaced-top">
+                <div className="field">
+                  <span>Amount to Return</span>
+                  <div className="chip-row">
+                    {["1", "2", "5"].map((amt) => (
+                      <button
+                        key={amt}
+                        type="button"
+                        disabled={machineState.running}
+                        className={machineAmount === amt ? "amt-chip amt-chip-active" : "amt-chip"}
+                        onClick={() => setMachineAmount(amt)}
+                      >
+                        {amt}.00 USDC
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <label className="field field-wide">
+                  <span>EVM Recipient (0x...)</span>
+                  <input
+                    type="text"
+                    disabled={machineState.running}
+                    value={machineEvmRecipient}
+                    onChange={(e) => setMachineEvmRecipient(e.target.value)}
+                    placeholder="0x..."
+                  />
+                </label>
+
+                <div className="field-action">
+                  <button
+                    type="button"
+                    className="btn btn-cta"
+                    disabled={machineState.running}
+                    onClick={() => void handleLaunchOutbound()}
+                  >
+                    {machineState.running
+                      ? "Executing on Testnet..."
+                      : machineDest === 0
+                        ? "Run Passkey Bridge + Auto-Mint Sepolia"
+                        : "Run Passkey Bridge → Base Sepolia"}
+                  </button>
+                </div>
+              </div>
+
+              {machineState.error && <div className="alert-error spaced-top">{machineState.error}</div>}
+
+              <div className="pipeline spaced-top" aria-live="polite">
+                {machineState.stages.map((stage) => (
+                  <div
+                    key={stage.id}
+                    className={
+                      stage.status === "done"
+                        ? "stage-row stage-done"
+                        : stage.status === "running"
+                          ? "stage-row stage-active"
+                          : stage.status === "error"
+                            ? "stage-row stage-error"
+                            : "stage-row"
+                    }
+                  >
+                    <div className="stage-copy">
+                      <div className="stage-title">{stage.title}</div>
+                      <div className="muted">{stage.detail ?? stage.subtitle}</div>
+                      <div className="stage-links">
+                        {stage.txHash && (
+                          <a
+                            className="subtle-link num"
+                            href={`https://stellar.expert/explorer/testnet/tx/${stage.txHash}`}
+                            target="_blank"
+                            rel="noreferrer"
+                          >
+                            Tx {shortAddr(stage.txHash)} ↗
+                          </a>
+                        )}
+                        {stage.ledger !== undefined && (
+                          <span className="ledger-tag num">Ledger #{stage.ledger}</span>
+                        )}
+                        {stage.externalUrl && (
+                          <a
+                            className="subtle-link"
+                            href={stage.externalUrl}
+                            target="_blank"
+                            rel="noreferrer"
+                          >
+                            Inspect ↗
+                          </a>
+                        )}
+                      </div>
+                    </div>
+                    <span
+                      className={
+                        stage.status === "done"
+                          ? "pill-ok"
+                          : stage.status === "running"
+                            ? "pill-gold"
+                            : stage.status === "error"
+                              ? "pill-danger"
+                              : "pill-idle"
+                      }
+                    >
+                      {stage.status === "done"
+                        ? "Confirmed"
+                        : stage.status === "running"
+                          ? "Running"
+                          : stage.status === "error"
+                            ? "Error"
+                            : "Waiting"}
+                    </span>
+                  </div>
+                ))}
+              </div>
+
+              {machineState.bridgeOutsAfter !== undefined && machineState.bridgeOutsBefore !== undefined && (
+                <div className="diff-grid spaced-top">
+                  <div className="diff-card">
+                    <span className="muted">total_bridge_outs</span>
+                    <strong className="num ok-text">
+                      {machineState.bridgeOutsBefore.toString()} →{" "}
+                      {machineState.bridgeOutsAfter.toString()}
+                    </strong>
+                  </div>
+                  <div className="diff-card">
+                    <span className="muted">C... Daily Spend</span>
+                    <strong className="num">
+                      {machineState.dailySpentStroops !== undefined
+                        ? `${(Number(machineState.dailySpentStroops) / 1e7).toFixed(2)} USDC`
+                        : "—"}
+                    </strong>
+                  </div>
+                  <div className="diff-card">
+                    <span className="muted">7→6 Dec Conversion</span>
+                    <strong className="num">
+                      {machineState.amountAtomic6 !== undefined
+                        ? `${(machineState.amountAtomic6 * 10n).toString()} → ${machineState.amountAtomic6.toString()}`
+                        : "—"}
+                    </strong>
+                  </div>
+                  <div className="diff-card">
+                    <span className="muted">Total Run Time</span>
+                    <strong className="num">
+                      {machineState.elapsedMs !== undefined
+                        ? `${(machineState.elapsedMs / 1000).toFixed(1)}s`
+                        : "—"}
+                    </strong>
+                  </div>
+                </div>
+              )}
+
+              {machineState.irisStatus && (
+                <div className="iris-box spaced-top">
+                  <div className="inline-row">
+                    <span className={machineState.irisStatus === "complete" ? "pill-ok" : "pill-gold"}>
+                      Circle IRIS V2: {machineState.irisStatus}
+                    </span>
+                    {machineState.sepoliaMintUrl && (
+                      <a
+                        className="subtle-link"
+                        href={machineState.sepoliaMintUrl}
+                        target="_blank"
+                        rel="noreferrer"
+                      >
+                        Sepolia Mint Tx ↗
+                      </a>
+                    )}
+                    {machineState.irisUrl && (
+                      <a className="subtle-link" href={machineState.irisUrl} target="_blank" rel="noreferrer">
+                        Raw IRIS JSON ↗
+                      </a>
+                    )}
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+
+          {activeTab === "errors" && (
+            <div className="tab-body">
+              <div className="section-head">
+                <div>
+                  <h2>Live Soroban VM Security Traces (5 Attacks)</h2>
+                  <p className="muted">
+                    Every call hits live Stellar Testnet RPC and prints the verbatim Host VM error
+                    returned by <code>ClearRailRouter v0.2.0</code>.
+                  </p>
+                </div>
+                <div className="attack-summary">
+                  {passedAttacksCount > 0 && (
+                    <span className="pill-gold num">
+                      {passedAttacksCount}/{ATTACK_SPECS.length} Blocked
+                    </span>
+                  )}
+                  <button
+                    type="button"
+                    className="btn btn-cta"
+                    disabled={runningAllAttacks}
+                    onClick={() => void handleRunAllAttacks()}
+                  >
+                    {runningAllAttacks ? "Running Attacks..." : "Run All 5 Attacks"}
+                  </button>
+                </div>
+              </div>
+
+              <div className="callout-row">
+                <span>
+                  Want to watch a real missing-trustline transfer recover into{" "}
+                  <code>ClaimableCredit</code> escrow on-chain?
+                </span>
+                <button
+                  type="button"
+                  className="btn btn-glass btn-sm"
+                  onClick={() => {
+                    setInboundMode("split-failsafe");
+                    setActiveTab("inbound");
+                  }}
+                >
+                  Test Missing-Trustline Live →
+                </button>
+              </div>
+
+              <div className="attack-list">
+                {ATTACK_SPECS.map((spec) => {
+                  const res = attackResults[spec.id];
+                  const isRunning = Boolean(attackRunning[spec.id]);
+                  return (
+                    <div key={spec.id} className="attack-row">
+                      <div className="attack-copy">
+                        <div className="attack-title">{spec.title}</div>
+                        <p className="attack-desc">
+                          <strong>Attack:</strong> {spec.attempt}
+                        </p>
+                        <p className="attack-desc">
+                          <strong>Rule:</strong> {spec.defense}
+                        </p>
+                        {res && (
+                          <div className={res.passed ? "attack-result ok-text" : "attack-result danger-text"}>
+                            <strong>{res.headline}</strong> · <code>{res.code}</code> ·{" "}
+                            <span className="num">{res.elapsedMs} ms</span>
+                            <div className="muted">{res.detail}</div>
+                            <pre className="vm-trace">{`call:   ${res.rpcMethod}(${res.rpcInputSummary})
+result: ${res.rawVmResponse}`}</pre>
+                          </div>
+                        )}
+                      </div>
+                      <div className="attack-action">
+                        {res && (
+                          <span className={res.passed ? "pill-ok" : "pill-danger"}>
+                            {res.passed ? "Blocked" : "Failed"}
+                          </span>
+                        )}
+                        <button
+                          type="button"
+                          className="btn btn-glass btn-sm"
+                          disabled={isRunning || runningAllAttacks}
+                          onClick={() => void handleRunAttack(spec.id)}
+                        >
+                          {isRunning ? "Testing..." : res ? "Re-run" : "Test"}
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+        </section>
+
+        {/* INBOUND LANDING CALCULATOR & DEVELOPER TOOLS */}
         <section id="simulator" className="panel">
           <div className="section-head">
             <div>
-              <h2>1. See How Your Money Arrives</h2>
+              <h2>Inbound Landing Calculator &amp; Custom Hook Builder</h2>
               <p className="muted">
-                Pick a real-world scenario below. Every number comes live from{" "}
-                <code>ClearRailRouter</code> on Stellar Testnet.
+                Preview exact splits, relayer caps, and <code>CRV1</code> commitments on-chain for
+                any amount.
               </p>
             </div>
-            <div className="currency-switch" role="group" aria-label="Display currency from Reflector FX">
-              {CURRENCIES.map((c) => {
-                const available = isFiatAvailable(c);
-                return (
-                  <button
-                    key={c}
-                    type="button"
-                    disabled={!available}
-                    className={currency === c ? "curr-pill curr-pill-active" : "curr-pill"}
-                    onClick={() => setCurrency(c)}
-                  >
-                    {c}
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-
-          <div className="oracle-bar">
-            <span>
-              <strong>Reflector Live:</strong> XLM{" "}
-              <span className="num">{formatXlmUsd(rates?.xlmUsd14 ?? null)}</span>
-            </span>
-            <span className="dot-sep" aria-hidden="true">
-              ·
-            </span>
-            <span>
-              Sponsored Stellar Gas:{" "}
-              <span className="num">{estimateGasUsd(rates?.xlmUsd14 ?? null)}</span> (receiver pays{" "}
-              <strong>$0 XLM</strong>)
-            </span>
-            <a
-              className="subtle-link"
-              href={`https://lab.stellar.org/r/testnet/contract/${env.VITE_REFLECTOR_FX_ID}`}
-              target="_blank"
-              rel="noreferrer"
-            >
-              Inspect Reflector Oracle ↗
-            </a>
           </div>
 
           <div className="preset-grid">
-            {PRESETS.map((preset) => {
-              const selected = activePreset === preset.id;
-              return (
-                <button
-                  key={preset.id}
-                  type="button"
-                  className={selected ? "preset-card preset-card-active" : "preset-card"}
-                  onClick={() => handleSelectPreset(preset)}
-                >
-                  <div className="preset-top">
-                    <span className="preset-title">{preset.title}</span>
-                    <span className="preset-tag">{preset.tag}</span>
-                  </div>
-                  <p className="preset-caption">{preset.caption}</p>
-                  <div className="preset-meta">
-                    ${preset.amount} USDC ·{" "}
-                    {SOURCE_CHAINS.find((c) => c.domain === preset.sourceDomain)?.label}
-                  </div>
-                </button>
-              );
-            })}
+            {PRESETS.map((preset) => (
+              <button
+                key={preset.id}
+                type="button"
+                className={
+                  activePreset === preset.id ? "preset-card preset-card-active" : "preset-card"
+                }
+                onClick={() => handleSelectPreset(preset)}
+              >
+                <div className="preset-top">
+                  <span className="preset-title">{preset.title}</span>
+                  <span className="preset-tag">{preset.tag}</span>
+                </div>
+                <p className="preset-caption">{preset.caption}</p>
+              </button>
+            ))}
           </div>
 
           <div className="simple-controls">
             <label className="field">
               <span>From Chain</span>
-              <select
-                value={sourceDomain}
-                onChange={(e) => setSourceDomain(Number(e.target.value))}
-              >
+              <select value={sourceDomain} onChange={(e) => setSourceDomain(Number(e.target.value))}>
                 {SOURCE_CHAINS.map((c) => (
                   <option key={c.domain} value={c.domain}>
                     {c.label}
@@ -569,7 +1276,7 @@ export function App() {
                 disabled={simLoading}
                 onClick={() => void runSimulation()}
               >
-                {simLoading ? "Checking on Stellar..." : "Update Preview"}
+                {simLoading ? "Checking..." : "Update Preview"}
               </button>
             </div>
           </div>
@@ -582,72 +1289,40 @@ export function App() {
                 <div className="flow-step">
                   <span className="step-num">1. Sent</span>
                   <strong className="flow-val num">{fmtAmount(preview.grossAmount)}</strong>
-                  <span className="step-sub">
-                    {currency === "USD" ? "USDC" : formatUsdc7(preview.grossAmount)} from{" "}
-                    {selectedChainLabel}
-                  </span>
+                  <span className="step-sub">from {selectedChainLabel}</span>
                 </div>
-
                 <div className="flow-arrow" aria-hidden="true">
                   →
                 </div>
-
                 <div className="flow-step">
                   <span className="step-num">2. Gas Sponsored</span>
                   <strong className="flow-val num">-{fmtAmount(preview.relayerFee)}</strong>
                   <span className="step-sub">
-                    {config
-                      ? `${(config.maxRelayerFeeBps / 100).toFixed(2)}% max on-chain cap`
-                      : "Capped on-chain"}{" "}
-                    · Receiver pays $0 XLM
+                    {config ? `${(config.maxRelayerFeeBps / 100).toFixed(2)}% max cap` : "0.25% cap"}
                   </span>
                 </div>
-
                 <div className="flow-arrow" aria-hidden="true">
                   →
                 </div>
-
                 <div className="flow-step flow-step-ok">
-                  <span className="step-num">3. Delivered Atomically</span>
+                  <span className="step-num">3. Delivered</span>
                   <strong className="flow-val flow-val-ok num">{fmtAmount(preview.netAmount)}</strong>
                   <span className="step-sub">
-                    {currency === "USD" ? "USDC" : formatUsdc7(preview.netAmount)} ·{" "}
                     {action === "Split"
-                      ? `Split ${splitPct}% / ${100 - splitPct}% in 1 tx`
+                      ? `Split ${splitPct}% / ${100 - splitPct}%`
                       : action === "VaultDeposit"
-                        ? "Straight into Soroban Vault"
-                        : "Direct CAP-84 delivery"}
+                        ? "Soroban Vault"
+                        : "Direct CAP-84"}
                   </span>
                 </div>
               </div>
-
-              {action === "Split" && preview.splitPayouts.length > 1 && (
-                <div className="split-summary">
-                  {preview.splitPayouts.map((payout, idx) => (
-                    <div key={idx} className="split-pill">
-                      <span>{idx === 0 ? "Primary recipient" : idx === 1 ? "Savings / Treasury" : "Remainder"}</span>
-                      <strong className="num">
-                        {fmtAmount(payout)}
-                        {currency !== "USD" ? ` (${formatUsdc7(payout)})` : ""}
-                      </strong>
-                    </div>
-                  ))}
-                </div>
-              )}
-
-              <p className="safety-note">
-                <strong>Fail-safe guarantee:</strong> If a destination wallet cannot accept USDC yet
-                (for example, a missing trustline), the other transfers still complete and that share
-                moves safely into <code>ClaimableCredit</code> escrow — never lost.
-              </p>
             </div>
           )}
 
           <details className="dev-drawer">
-            <summary>Developer Tools, Live MetaMask Burn &amp; IRIS Relayer</summary>
+            <summary>Developer Tools, MetaMask Burn &amp; Manual IRIS Relayer</summary>
             <div className="dev-body">
               {devError && <div className="alert-error">{devError}</div>}
-
               <div className="form-grid">
                 <label>
                   Landing Action
@@ -663,11 +1338,7 @@ export function App() {
                 </label>
                 <label className="span-2">
                   Primary Stellar Recipient (G..., C..., M..., or CAP-84 W...)
-                  <input
-                    type="text"
-                    value={recipient}
-                    onChange={(e) => setRecipient(e.target.value)}
-                  />
+                  <input type="text" value={recipient} onChange={(e) => setRecipient(e.target.value)} />
                 </label>
                 {action === "Split" && (
                   <label className="span-2">
@@ -706,7 +1377,6 @@ export function App() {
                   />
                 </label>
               </div>
-
               <div className="inline-row">
                 <button
                   type="button"
@@ -720,14 +1390,13 @@ export function App() {
                   Use CAP-84 W... Muxed Contract
                 </button>
               </div>
-
               {preview && (
                 <div className="dev-block">
                   <h3>EVM CCTP V2 Parameters (depositForBurnWithHook)</h3>
                   <pre className="code-block">{`destinationDomain: 27 // Stellar
 mintRecipient:     "${routerBytes32}"
 destinationCaller: "${routerBytes32}"
-hookData (36B):    "${preview.hookCommitmentHex}" // "CRV1" || sha256(hook)`}</pre>
+hookData (36B):    "${preview.hookCommitmentHex}"`}</pre>
                   <div className="inline-row spaced-top">
                     <select
                       aria-label="MetaMask burn network"
@@ -743,24 +1412,19 @@ hookData (36B):    "${preview.hookCommitmentHex}" // "CRV1" || sha256(hook)`}</p
                       disabled={burnLoading}
                       onClick={() => void handleEvmBurn()}
                     >
-                      {burnLoading ? "Sending MetaMask Tx..." : "Burn via MetaMask"}
+                      {burnLoading ? "Sending..." : "Burn via MetaMask"}
                     </button>
-                    {burnTxHash && (
-                      <span className="muted">
-                        Burn Tx: <code>{burnTxHash.slice(0, 14)}...{burnTxHash.slice(-8)}</code>
-                      </span>
-                    )}
+                    {burnTxHash && <code className="muted">{shortAddr(burnTxHash)}</code>}
                   </div>
                 </div>
               )}
-
               <div className="dev-block">
                 <h3>Circle IRIS V2 Attestation Tracker &amp; Zero-XLM Relayer</h3>
                 <div className="inline-row">
                   <input
                     className="flex-1"
                     type="text"
-                    placeholder="Paste Base/Ethereum Sepolia burn tx hash (0x...) or Solana sig"
+                    placeholder="Paste Sepolia/Base burn tx hash (0x...)"
                     value={irisTxHash}
                     onChange={(e) => setIrisTxHash(e.target.value)}
                   />
@@ -776,22 +1440,18 @@ hookData (36B):    "${preview.hookCommitmentHex}" // "CRV1" || sha256(hook)`}</p
                 {irisStatus && (
                   <div className="spaced-top">
                     <pre className="code-block">{JSON.stringify(irisStatus, null, 2)}</pre>
-                    {irisStatus.status === "complete" &&
-                      irisStatus.message &&
-                      irisStatus.attestation && (
-                        <div className="inline-row spaced-top">
-                          <button
-                            type="button"
-                            className="btn btn-primary"
-                            disabled={landingLoading}
-                            onClick={() => void handleExecuteZeroXlmLanding()}
-                          >
-                            {landingLoading
-                              ? "Settling on Stellar Testnet..."
-                              : "Execute Zero-XLM Landing"}
-                          </button>
-                        </div>
-                      )}
+                    {irisStatus.status === "complete" && irisStatus.message && irisStatus.attestation && (
+                      <div className="inline-row spaced-top">
+                        <button
+                          type="button"
+                          className="btn btn-primary"
+                          disabled={landingLoading}
+                          onClick={() => void handleExecuteZeroXlmLanding()}
+                        >
+                          {landingLoading ? "Settling..." : "Execute Zero-XLM Landing"}
+                        </button>
+                      </div>
+                    )}
                   </div>
                 )}
                 {landingResult && (
@@ -803,18 +1463,13 @@ hookData (36B):    "${preview.hookCommitmentHex}" // "CRV1" || sha256(hook)`}</p
                       target="_blank"
                       rel="noreferrer"
                     >
-                      {landingResult.hash.slice(0, 16)}...{landingResult.hash.slice(-10)}
+                      {shortAddr(landingResult.hash)}
                     </a>
                   </div>
                 )}
               </div>
-
               <div className="dev-block">
-                <h3>Outbound 7→6 Decimal Dust Guard (bridge_out)</h3>
-                <p className="muted">
-                  Stellar USDC uses 7 decimals while EVM/Solana uses 6. Try{" "}
-                  <code>25.0000005</code> to see why dust truncation is blocked.
-                </p>
+                <h3>Outbound 7→6 Decimal Dust Guard</h3>
                 <div className="inline-row">
                   <input
                     className="flex-1"
@@ -836,82 +1491,13 @@ hookData (36B):    "${preview.hookCommitmentHex}" // "CRV1" || sha256(hook)`}</p
           </details>
         </section>
 
-        <section id="security" className="panel">
-          <div className="section-head">
-            <div>
-              <h2>2. Try to Break ClearRail</h2>
-              <p className="muted">
-                Every button fires a real simulation against our live Stellar Testnet contract. No
-                wallet needed — see the contract refuse every attack.
-              </p>
-            </div>
-            <div className="attack-summary">
-              {passedAttacksCount > 0 && (
-                <span className="pill-gold num">
-                  {passedAttacksCount}/{ATTACK_SPECS.length} Blocked
-                </span>
-              )}
-              <button
-                type="button"
-                className="btn btn-cta"
-                disabled={runningAllAttacks}
-                onClick={() => void handleRunAllAttacks()}
-              >
-                {runningAllAttacks ? "Running Attacks..." : "Run All 5 Attacks on Live Testnet"}
-              </button>
-            </div>
-          </div>
-
-          <div className="attack-list">
-            {ATTACK_SPECS.map((spec) => {
-              const res = attackResults[spec.id];
-              const isRunning = Boolean(attackRunning[spec.id]);
-              return (
-                <div key={spec.id} className="attack-row">
-                  <div className="attack-copy">
-                    <div className="attack-title">{spec.title}</div>
-                    <p className="attack-desc">
-                      <strong>Attack:</strong> {spec.attempt}
-                    </p>
-                    <p className="attack-desc">
-                      <strong>Rule:</strong> {spec.defense}
-                    </p>
-                    {res && (
-                      <div className={res.passed ? "attack-result ok-text" : "attack-result danger-text"}>
-                        <strong>{res.headline}</strong> · <code>{res.code}</code> ·{" "}
-                        <span className="num">{res.elapsedMs} ms</span>
-                        <div className="muted">{res.detail}</div>
-                      </div>
-                    )}
-                  </div>
-                  <div className="attack-action">
-                    {res && (
-                      <span className={res.passed ? "pill-ok" : "pill-danger"}>
-                        {res.passed ? "Blocked" : "Failed"}
-                      </span>
-                    )}
-                    <button
-                      type="button"
-                      className="btn btn-glass btn-sm"
-                      disabled={isRunning || runningAllAttacks}
-                      onClick={() => void handleRunAttack(spec.id)}
-                    >
-                      {isRunning ? "Testing..." : res ? "Re-run" : "Test"}
-                    </button>
-                  </div>
-                </div>
-              );
-            })}
-          </div>
-        </section>
-
+        {/* HISTORICAL VERIFIED RECEIPTS */}
         <section id="proofs" className="panel">
           <div className="section-head">
             <div>
-              <h2>3. Verified Live Cross-Chain Receipts</h2>
+              <h2>Historical Settled Cross-Chain Receipts</h2>
               <p className="muted">
-                Three real USDC transfers settled across Ethereum Sepolia, Base Sepolia, and Stellar
-                Testnet — including a Passkey Smart Account (<code>C...</code>).
+                Previously confirmed transfers verified on Circle IRIS V2 Sandbox &amp; Stellar Expert.
               </p>
             </div>
             <button
@@ -920,10 +1506,9 @@ hookData (36B):    "${preview.hookCommitmentHex}" // "CRV1" || sha256(hook)`}</p
               disabled={verifyingAllProofs}
               onClick={() => void handleVerifyAllProofs()}
             >
-              {verifyingAllProofs ? "Verifying Live..." : "Verify Live on Circle IRIS & Stellar"}
+              {verifyingAllProofs ? "Verifying..." : "Verify Live on IRIS & Stellar"}
             </button>
           </div>
-
           <div className="proof-grid">
             {VERIFIED_PROOFS.map((proof) => {
               const check = proofChecks[proof.id];
@@ -944,8 +1529,7 @@ hookData (36B):    "${preview.hookCommitmentHex}" // "CRV1" || sha256(hook)`}</p
                   <div className="proof-amount num">{proof.amountLabel}</div>
                   {check?.receipt && (
                     <div className="receipt-line num">
-                      On-chain receipt: {formatUsdc7(check.receipt.netAmount)} net (fee{" "}
-                      {formatUsdc7(check.receipt.relayerFee)})
+                      On-chain receipt: {formatUsdc7(check.receipt.netAmount)} net
                     </div>
                   )}
                   <div className="proof-links">
@@ -1004,11 +1588,9 @@ hookData (36B):    "${preview.hookCommitmentHex}" // "CRV1" || sha256(hook)`}</p
             </strong>
           </div>
         </div>
-
         <div className="formal-strip">
           14 Rust Tests · 768 Fuzz Cases · 6 Kani Formal Proofs · 4 Z3 SMT Theorems · MIT Open Source
         </div>
-
         <div className="footer-links">
           <a href="https://github.com/NunaLabsDev/clearrail" target="_blank" rel="noreferrer">
             GitHub Repo ↗

@@ -860,6 +860,9 @@ export interface AttackTestResult {
   code: string;
   headline: string;
   detail: string;
+  rpcMethod: string;
+  rpcInputSummary: string;
+  rawVmResponse: string;
   elapsedMs: number;
 }
 
@@ -888,17 +891,30 @@ export async function runSecurityAttackTest(
 ): Promise<AttackTestResult> {
   const start = performance.now();
   const contract = new Contract(env.VITE_CONTRACT_ID);
-  const done = (passed: boolean, code: string, headline: string, detail: string): AttackTestResult => ({
+  const done = (
+    passed: boolean,
+    code: string,
+    headline: string,
+    detail: string,
+    rpcMethod: string,
+    rpcInputSummary: string,
+    rawVmResponse: string,
+  ): AttackTestResult => ({
     id: attackId,
     passed,
     code,
     headline,
     detail,
+    rpcMethod,
+    rpcInputSummary,
+    rawVmResponse,
     elapsedMs: Math.round(performance.now() - start),
   });
 
   try {
     if (attackId === "relayer-overcharge") {
+      const rpcMethod = "ClearRailRouter.simulate_landing";
+      const rpcInputSummary = "gross=1000000000 ($100), requested_fee=500000000 ($50), hook.action=Direct";
       const hookVal = buildHookScVal({
         recipient: env.VITE_SIM_SOURCE,
         action: "Direct",
@@ -926,9 +942,20 @@ export async function runSecurityAttackTest(
           passed
             ? "Requested $50.00 on $100.00 gross; router capped fee at $0.25 and delivered $99.75."
             : `Received fee=${fee.toString()}, net=${net.toString()}.`,
+          rpcMethod,
+          rpcInputSummary,
+          `retval={ gross_amount: 1000000000, relayer_fee: ${fee.toString()}, net_amount: ${net.toString()} }`,
         );
       }
-      return done(false, "SIM_FAILED", "Simulation failed", res.ok ? "Empty response" : res.error);
+      return done(
+        false,
+        "SIM_FAILED",
+        "Simulation failed",
+        res.ok ? "Empty response" : res.error,
+        rpcMethod,
+        rpcInputSummary,
+        res.ok ? "empty" : res.error,
+      );
     }
 
     if (attackId === "tampered-recipient" || attackId === "replay-settled") {
@@ -938,6 +965,12 @@ export async function runSecurityAttackTest(
         // Flip 1 byte in nonce to bypass AlreadySettled (#12) and hit HookCommitmentMismatch (#8).
         payload[12] = (payload[12] ?? 0) ^ 0xff;
       }
+
+      const rpcMethod = "ClearRailRouter.execute_landing";
+      const rpcInputSummary =
+        attackId === "tampered-recipient"
+          ? `message_len=${payload.length}B (nonce[0]^=0xff), substituted_hook={action:Direct, memo_id:999999}`
+          : `message_len=${payload.length}B (exact settled Eth Sepolia Domain 0 proof), attestation=${attestation.length}B`;
 
       const hookVal = buildHookScVal({
         recipient: env.VITE_SIM_SOURCE,
@@ -957,6 +990,7 @@ export async function runSecurityAttackTest(
           hookVal,
         ),
       );
+      const rawVm = res.ok ? "UNEXPECTED_SUCCESS" : res.error.slice(0, 220);
 
       if (attackId === "tampered-recipient") {
         const passed = !res.ok && res.error.includes("Error(Contract, #8)");
@@ -966,9 +1000,10 @@ export async function runSecurityAttackTest(
           passed ? "Blocked on-chain" : "Attack was not rejected as expected",
           passed
             ? "Router hashed the substituted hook and rejected it against the source-chain CRV1 commitment."
-            : res.ok
-              ? "Call unexpectedly succeeded."
-              : res.error.slice(0, 160),
+            : rawVm,
+          rpcMethod,
+          rpcInputSummary,
+          rawVm,
         );
       }
 
@@ -979,13 +1014,16 @@ export async function runSecurityAttackTest(
         passed ? "Blocked on-chain" : "Attack was not rejected as expected",
         passed
           ? "Router matched the (source_domain, nonce) receipt already stored in Persistent storage."
-          : res.ok
-            ? "Call unexpectedly succeeded."
-            : res.error.slice(0, 160),
+          : rawVm,
+        rpcMethod,
+        rpcInputSummary,
+        rawVm,
       );
     }
 
     if (attackId === "invalid-split") {
+      const rpcMethod = "ClearRailRouter.simulate_landing";
+      const rpcInputSummary = "action=Split([bps:6000, bps:6000]) -> total 12,000 bps (120%)";
       const badLeg = (dest: string) =>
         xdr.ScVal.scvMap([
           new xdr.ScMapEntry({
@@ -1028,6 +1066,7 @@ export async function runSecurityAttackTest(
           badHook,
         ),
       );
+      const rawVm = res.ok ? "UNEXPECTED_SUCCESS" : res.error.slice(0, 220);
       const passed = !res.ok && res.error.includes("Error(Contract, #9)");
       return done(
         passed,
@@ -1035,13 +1074,16 @@ export async function runSecurityAttackTest(
         passed ? "Blocked on-chain" : "Attack was not rejected as expected",
         passed
           ? "Router rejected 6,000 + 6,000 = 12,000 bps (must equal exactly 10,000 bps = 100%)."
-          : res.ok
-            ? "Call unexpectedly succeeded."
-            : res.error.slice(0, 160),
+          : rawVm,
+        rpcMethod,
+        rpcInputSummary,
+        rawVm,
       );
     }
 
     // dust-burn
+    const rpcMethod = "ClearRailRouter.bridge_out";
+    const rpcInputSummary = "amount=10000003 stroops (1.0000003 USDC), destination_domain=6 (Base Sepolia)";
     const res = await simulateRawError(
       env,
       contract.call(
@@ -1056,6 +1098,7 @@ export async function runSecurityAttackTest(
         nativeToScVal(new Uint8Array(0), { type: "bytes" }),
       ),
     );
+    const rawVm = res.ok ? "UNEXPECTED_SUCCESS" : res.error.slice(0, 220);
     const passed = !res.ok && res.error.includes("Error(Contract, #13)");
     return done(
       passed,
@@ -1063,16 +1106,13 @@ export async function runSecurityAttackTest(
       passed ? "Blocked on-chain" : "Attack was not rejected as expected",
       passed
         ? "Router refused 10,000,003 stroops (% 10 == 3) so zero decimal dust can be truncated on Base."
-        : res.ok
-          ? "Call unexpectedly succeeded."
-          : res.error.slice(0, 160),
+        : rawVm,
+      rpcMethod,
+      rpcInputSummary,
+      rawVm,
     );
   } catch (e) {
-    return done(
-      false,
-      "RPC_ERROR",
-      "Network error during check",
-      e instanceof Error ? e.message : "Unknown RPC error",
-    );
+    const errMsg = e instanceof Error ? e.message : "Unknown RPC error";
+    return done(false, "RPC_ERROR", "Network error during check", errMsg, "RPC", attackId, errMsg);
   }
 }

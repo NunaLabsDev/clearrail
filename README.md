@@ -29,14 +29,16 @@ Circle CCTP V2 is live on Stellar (`Domain 27`), eliminating wrapped-token bridg
 
 ---
 
-## 60-Second Zero-Wallet Judge Walkthrough
+## Live Two-Way Testnet Lab (Zero Wallet, Zero Exposed Secrets)
 
-Open **[`https://clearrail.pages.dev`](https://clearrail.pages.dev)** — no wallet, seed phrase, or testnet XLM needed:
+Open **[`https://clearrail.pages.dev`](https://clearrail.pages.dev)** — both demo wallets (`Ethereum Sepolia 0xc51f...5B91` and `Stellar Testnet GBGB...WNPJ` + no-trustline `GDOM...RIEH`) show live balances with **private keys secured strictly server-side in Cloudflare Pages encrypted secrets**:
 
-1. **See How Your Money Arrives (Live Simulator):** Click any preset (*Send Home & Save*, *Auto-Save in Vault*, or *Direct to Passkey Wallet*) and switch currencies (`USD`, `BRL`, `ARS`, `EUR`, `THB`) powered by live **Reflector FX** rates on Stellar Testnet.
-2. **Try to Break ClearRail (5 Live On-Chain Attack Tests):** Click **`Run All 5 Attacks on Live Testnet`** to fire real simulations against `ClearRailRouter v0.2.0` — greedy relayer fee cap (`0.25%`), tampered recipient hook (`Error #8`), replay of the settled Ethereum Sepolia proof (`Error #12`), split over 100% (`Error #9`), and 7→6 decimal dust burn (`Error #13`).
-3. **Verify Live Cross-Chain Receipts:** Click **`Verify Live on Circle IRIS & Stellar`** to cross-check `status: complete` on Circle IRIS V2 Sandbox for all 3 real cross-chain transactions plus the persisted `get_receipt` on-chain record.
-4. **Developer Tools Drawer (Optional):** Expand the collapsible drawer for full CAP-84 `W...` derivation, raw 36-byte `CRV1` EVM parameters, MetaMask burn helper (Base/Ethereum Sepolia), and the Testnet zero-XLM relayer.
+1. **Tab 1 — `Sepolia → Stellar (Inbound)`:** Burn real USDC (`$0.10`–`$0.50`) via `/api/demo-inbound`, poll Circle IRIS V2 live, and settle atomically on Stellar with **0 XLM** paid by the recipient (*80/20 Split + live `ClaimableCredit` escrow*, *Auto-Deposit to Vault*, or *Direct*).
+   - Verified live **`Split + ClaimableCredit` escrow** run (`35.7s`): Sepolia burn [`0x02995d49...e117`](https://sepolia.etherscan.io/tx/0x02995d496260ec2b1355248912777a56a84158b2cc972d615c739b5eac71e117) → Stellar landing [`8b2ada5b...e97d`](https://stellar.expert/explorer/testnet/tx/8b2ada5bb089e7537e1d4ed90e27dcd50bf7fa2b03170ae686a8fb7e6aace97d) (`total_landings: 1 → 2`, `claimable_total: 0 → 199980`, `fallback_used: true`).
+2. **Tab 2 — `Stellar Passkey C... → EVM (Return)`:** Deploy a real CAP-46 `AstroSmartAccount (C...)` (Instant Browser `secp256r1` or real Hardware Fingerprint/Security Key), swap XLM → native Circle USDC on SDEX, sign `ClearRailRouter v0.2.0::bridge_out` inside `__check_auth`, poll Circle IRIS V2, and **auto-mint USDC back onto Ethereum Sepolia** via `/api/demo-receive-sepolia`.
+   - Verified live **full round-trip mint** (`30.4s`): Smart Account `CAC32GQQ...CQWC` [`ff3fc46a...06d5`](https://stellar.expert/explorer/testnet/tx/ff3fc46a6a7f25011dc4495e35fffaf6d3a20c8abd855abd57552d1484fe06d5) (`total_bridge_outs: 3 → 4`) → Sepolia `receiveMessage` mint [`0xe095dd06...1224`](https://sepolia.etherscan.io/tx/0xe095dd066dbecb4e488c4c3f6d7cdac076519b3831296a5694a7b6c5c0da1224).
+3. **Tab 3 — `Live Errors & VM Traces`:** Fire all 5 real RPC attacks against `ClearRailRouter v0.2.0` and inspect verbatim Soroban Host VM traces (`0.25%` fee cap, `Error #8`, `Error #12`, `Error #9`, `Error #13`).
+4. **Inbound Calculator & Developer Drawer:** Preview splits in live **Reflector FX** currencies (`USD`, `BRL`, `ARS`, `EUR`, `THB`), compute raw 36-byte `CRV1` hooks, or run MetaMask burns manually.
 
 ### Ecosystem Tool Integrations (Live on Stellar Testnet)
 

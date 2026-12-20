@@ -10,6 +10,8 @@ const EnvSchema = z.object({
   VITE_REFLECTOR_FX_ID: z.string().regex(/^C[A-Z2-7]{55}$/, "Must be a valid Soroban C... contract ID"),
   VITE_REFLECTOR_EXT_ID: z.string().regex(/^C[A-Z2-7]{55}$/, "Must be a valid Soroban C... contract ID"),
   VITE_DEMO_SECONDARY_RECIPIENT: z.string().regex(/^G[A-Z2-7]{55}$/, "Must be a valid Stellar G... public key"),
+  VITE_SMART_ACCOUNT_WASM_HASH: z.string().regex(/^[a-fA-F0-9]{64}$/, "Must be a 64-char hex WASM hash"),
+  VITE_DEFAULT_EVM_RECIPIENT: z.string().regex(/^0x[a-fA-F0-9]{40}$/, "Must be a valid 0x EVM address"),
 });
 
 export type AppEnv = z.infer<typeof EnvSchema>;
@@ -25,5 +27,7 @@ export function loadEnv(): AppEnv {
     VITE_REFLECTOR_FX_ID: import.meta.env.VITE_REFLECTOR_FX_ID,
     VITE_REFLECTOR_EXT_ID: import.meta.env.VITE_REFLECTOR_EXT_ID,
     VITE_DEMO_SECONDARY_RECIPIENT: import.meta.env.VITE_DEMO_SECONDARY_RECIPIENT,
+    VITE_SMART_ACCOUNT_WASM_HASH: import.meta.env.VITE_SMART_ACCOUNT_WASM_HASH,
+    VITE_DEFAULT_EVM_RECIPIENT: import.meta.env.VITE_DEFAULT_EVM_RECIPIENT,
   });
 }

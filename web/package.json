@@ -12,6 +12,7 @@
     "@stellar/stellar-sdk": "^17.4.0",
     "react": "^19.0.0",
     "react-dom": "^19.0.0",
+    "viem": "^2.58.14",
     "zod": "^4.0.0"
   },
   "devDependencies": {
