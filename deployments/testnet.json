@@ -33,6 +33,21 @@
       "iris_url": "https://iris-api-sandbox.circle.com/v2/messages/27?transactionHash=6833ef818504f7254899a0dc9c01354fb8a8b1e9d7a5e79997211d87cc5ae41a",
       "explorer_url": "https://stellar.expert/explorer/testnet/tx/6833ef818504f7254899a0dc9c01354fb8a8b1e9d7a5e79997211d87cc5ae41a"
     },
+    "bridge_out_smart_account_passkey_to_base_sepolia": {
+      "tx_hash": "1112ba43516f3e3b2fdd8d4256cea59bed489291097cb1c11f669be82ca120dd",
+      "ledger": 6352297,
+      "caller_smart_account": "CBIG24XIF4AFPYI4BCRJLINLVL422L3XUHOKUKTT6NKRYJ2EWWRHPXEP",
+      "auth_scheme": "secp256r1_webauthn_passkey",
+      "source_domain": 27,
+      "destination_domain": 6,
+      "amount_stroops_7": "10000000",
+      "amount_atomic_6": "1000000",
+      "max_fee_stroops_7": "100000",
+      "event_nonce": "0xea62f95c7868a75ba15ac2f249ef202204a00736f94282b73e0abe9cab652193",
+      "iris_status": "complete",
+      "iris_url": "https://iris-api-sandbox.circle.com/v2/messages/27?transactionHash=1112ba43516f3e3b2fdd8d4256cea59bed489291097cb1c11f669be82ca120dd",
+      "explorer_url": "https://stellar.expert/explorer/testnet/tx/1112ba43516f3e3b2fdd8d4256cea59bed489291097cb1c11f669be82ca120dd"
+    },
     "execute_landing_eth_sepolia_to_testnet": {
       "stellar_tx_hash": "7d2c55204b2e4ce04a1f272a9578e86a194f94d245f8a3de7478de91bb0451ec",
       "eth_sepolia_approve_tx_hash": "0x6790419aaa7ca4b780e3ff998e20593ea44d1427c4e0b51b7f4a8f1574175f3f",
@@ -62,8 +77,8 @@
   "verified_stats_snapshot": {
     "total_landings": 1,
     "total_volume_in": "49995000",
-    "total_bridge_outs": 1,
-    "total_volume_out": "10000000",
+    "total_bridge_outs": 2,
+    "total_volume_out": "20000000",
     "demo_vault_balance_of_admin": "49945000"
   }
 }
