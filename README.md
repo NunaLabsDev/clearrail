@@ -62,7 +62,7 @@ Open **[`https://clearrail.pages.dev`](https://clearrail.pages.dev)** — both d
 | **Circle TokenMessengerMinterV2** | `CDNG7HXAPBWICI2E3AUBP3YZWZELJLYSB6F5CC7WLDTLTHVM74SLRTHP` |
 | **Native Testnet USDC SAC** | `CBIELTK6YBZJU5UP2WWQEUCYKLPU6AUNZ2BQ4WWFEIE3USCIHMXQDAMA` |
 | **Local CCTP Domain** | `27` (Stellar) · Max Relayer Cap: `25 bps` (`0.25%`) |
-| **Live Web App & IRIS Tracker** | `https://clearrail.pages.dev` *(strict CSP, zero `'unsafe-inline'`, CAP-84 `W...` builder, MetaMask Base Sepolia burn, `/api/relay` + Testnet relayer fallback)* |
+| **Live Web App & Two-Way Lab** | `https://clearrail.pages.dev` *(strict CSP, zero `'unsafe-inline'`, server-side Sepolia demo signer, Reflector FX/gas oracles, Passkey `C...` return mint, live VM security traces & CAP-84 `W...` builder)* |
 | **Verified Live `execute_landing` Tx (Domain 0 → 27)** | [`7d2c5520...51ec`](https://stellar.expert/explorer/testnet/tx/7d2c55204b2e4ce04a1f272a9578e86a194f94d245f8a3de7478de91bb0451ec) · Eth Sepolia burn [`0xe052c381...410d`](https://sepolia.etherscan.io/tx/0xe052c38161764a2b767640822dd92f3a0ac519a3cae8605b0f1efcb4f3d3410d) · Fast Transfer (`1000`) · `VaultDeposit` **`4.9945000 USDC`** (`49945000` in `ClearRailDemoVault`, `fallback_used: false`) · [IRIS V2 Sandbox: `complete`](https://iris-api-sandbox.circle.com/v2/messages/0?transactionHash=0xe052c38161764a2b767640822dd92f3a0ac519a3cae8605b0f1efcb4f3d3410d) |
 | **Verified Live `bridge_out` Tx (Domain 27 → 6)** | [`6833ef81...e41a`](https://stellar.expert/explorer/testnet/tx/6833ef818504f7254899a0dc9c01354fb8a8b1e9d7a5e79997211d87cc5ae41a) · **1.0000000 USDC** → `1000000` (6-dec) · [IRIS V2 Sandbox: `status: complete`](https://iris-api-sandbox.circle.com/v2/messages/27?transactionHash=6833ef818504f7254899a0dc9c01354fb8a8b1e9d7a5e79997211d87cc5ae41a) (`eventNonce: 0x3caef017...ffbb`) |
 | **Verified Live Passkey `C...` `bridge_out` (Domain 27 → 6)** | [`1112ba43...120dd`](https://stellar.expert/explorer/testnet/tx/1112ba43516f3e3b2fdd8d4256cea59bed489291097cb1c11f669be82ca120dd) (`ledger 6352297`) · Smart Account `CBIG24XI...PXEP` (`secp256r1` WebAuthn Passkey) · **1.0000000 USDC** → `1000000` (6-dec) · [IRIS V2 Sandbox: `status: complete`](https://iris-api-sandbox.circle.com/v2/messages/27?transactionHash=1112ba43516f3e3b2fdd8d4256cea59bed489291097cb1c11f669be82ca120dd) (`eventNonce: 0xea62f95c...2193`) |
@@ -72,7 +72,7 @@ Open **[`https://clearrail.pages.dev`](https://clearrail.pages.dev)** — both d
 
 ---
 
-## How to Run (1-Command Judge Verification)
+## Verification & Local Development
 
 ### 1. Run All Rust Tests + Property Fuzzing (768 randomized cases) & Build WASMs
 ```bash
@@ -111,12 +111,12 @@ pnpm dev
 - **Working end-to-end:**
   - `#![no_std]` Soroban Protocol 30 workspace (`clearrail` + `clearrail-demo-vault`, `soroban-sdk = "=30.0.0"`, `overflow-checks = true`, `Persistent` TTL extensions).
   - Unit tests covering CAP-84 `W...` muxed contract delivery, `Split` `ClaimableCredit` escrow + `claim_credit` + `rescue_unallocated`, `deposit_for_burn` vs `deposit_for_burn_with_hook` branching, version/recipient/caller checks, healthy & reverting vaults, tampered-hook rejection, dust guard, plus **768 `proptest` cases**.
-  - Zero-backend React/Vite dashboard with exact `BigInt` parsing, lowercase EVM IRIS lookup, CAP-84 `W...` generator, MetaMask Base Sepolia burn helper, Cloudflare Pages `/api/relay` + ephemeral Testnet relayer fallback, and outbound `bridge_out` dust-guard checker.
-  - **Full Bidirectional Live Cross-Chain Proof (`get_stats()` = `{total_landings: 1, total_volume_in: "49995000", total_bridge_outs: 2, total_volume_out: "20000000"}`):**
+  - React/Vite two-way Testnet lab (`https://clearrail.pages.dev`) with Cloudflare Pages Functions (`/api/demo-wallets`, `/api/demo-inbound`, `/api/demo-receive-sepolia`, `/api/relay`), exact `BigInt` parsing, live Reflector SEP-40 FX/gas reads, Instant Browser & Hardware WebAuthn Passkey `C...` return bridging, CAP-84 `W...` generator, MetaMask burn helper, and outbound `bridge_out` dust-guard checker.
+  - **Live Cross-Chain Proofs (Testnet):**
     - Inbound **Ethereum Sepolia → Stellar Testnet (`Domain 0 → 27`, Fast Transfer `1000`):** Burn [`0xe052c381...410d`](https://sepolia.etherscan.io/tx/0xe052c38161764a2b767640822dd92f3a0ac519a3cae8605b0f1efcb4f3d3410d) (`5.00 USDC`, `CRV1` commitment) → [IRIS V2 `complete`](https://iris-api-sandbox.circle.com/v2/messages/0?transactionHash=0xe052c38161764a2b767640822dd92f3a0ac519a3cae8605b0f1efcb4f3d3410d) → atomic `ClearRailRouter.execute_landing` [`7d2c5520...51ec`](https://stellar.expert/explorer/testnet/tx/7d2c55204b2e4ce04a1f272a9578e86a194f94d245f8a3de7478de91bb0451ec) (`relayer_fee: 50000`, `ClearRailDemoVault.balance_of: 49945000`, allowance reset to `0`, `fallback_used: false`).
     - Outbound **Stellar Testnet → Base Sepolia (`Domain 27 → 6`):** Classic `G...` `ClearRailRouter.bridge_out` [`6833ef81...e41a`](https://stellar.expert/explorer/testnet/tx/6833ef818504f7254899a0dc9c01354fb8a8b1e9d7a5e79997211d87cc5ae41a) (`1.0000000 USDC` → `1000000` 6-dec) → [IRIS V2 `complete`](https://iris-api-sandbox.circle.com/v2/messages/27?transactionHash=6833ef818504f7254899a0dc9c01354fb8a8b1e9d7a5e79997211d87cc5ae41a).
     - Outbound **Smart Account `C...` (Passkey `secp256r1`) → Base Sepolia (`Domain 27 → 6`):** `CBIG24XI...PXEP` calling `ClearRailRouter.bridge_out` [`1112ba43...120dd`](https://stellar.expert/explorer/testnet/tx/1112ba43516f3e3b2fdd8d4256cea59bed489291097cb1c11f669be82ca120dd) (`1.0000000 USDC` → `1000000` 6-dec) → [IRIS V2 `complete`](https://iris-api-sandbox.circle.com/v2/messages/27?transactionHash=1112ba43516f3e3b2fdd8d4256cea59bed489291097cb1c11f669be82ca120dd) (`eventNonce: 0xea62f95c...2193`).
-- **Post-Hackathon Roadmap:**
+- **Roadmap:**
   - Hosted standalone Cloudflare Worker relayer, LayerZero V2 (`USDT0`) adapter, external audit & Mainnet deployment.
 
 ## License

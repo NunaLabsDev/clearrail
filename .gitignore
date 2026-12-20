@@ -1,10 +1,10 @@
 /target
 /web/node_modules
 /web/dist
+/web/.wrangler
 .env
 .env.*
 !.env.example
 .DS_Store
-CLAUDE.md
 *.key
 *.pem

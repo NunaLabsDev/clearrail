@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# One-command judge & developer verifier against the live ClearRailRouter v0.2.0 on Stellar Testnet.
+# Read-only verifier against the live ClearRailRouter v0.2.0 deployment on Stellar Testnet.
 # Uses read-only simulation (--send=no) with strict Python assertions; zero secrets required.
 
 export PATH="$HOME/.cargo/bin:/opt/homebrew/bin:$PATH"

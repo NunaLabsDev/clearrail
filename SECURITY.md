@@ -5,7 +5,7 @@ ClearRail is a non-custodial Circle CCTP V2 (`Domain 27`) cross-chain USDC landi
 ## Scope & Network Status
 
 - **Network:** **Stellar Testnet only** (`ClearRailRouter v0.2.0`: `CBHAWPCQ5464HSE33MWMQYPLJ2T7T5L3HEQ4S5IXQFFQ33PIST2LGZRK`, `ClearRailDemoVault`: `CCND5JXZKLNTPBHZQWGHESF2K2NDY2AKCZEXX4BIVS4Z7L6Q7RUN6ZT5`).
-- **Audit Status:** Unaudited hackathon/engineering build — **do not deploy or send Mainnet funds** until an external audit, Certora Sunbeam WASM proofs, and multisig admin rotation are completed.
+- **Audit Status:** Unaudited Testnet engineering build — **do not deploy or send Mainnet funds** until an external audit, Certora Sunbeam WASM proofs, and multisig admin rotation are completed.
 
 ## Verified Security Invariants
 
