@@ -1,3 +1,7 @@
+use clearrail_math::{
+    compute_capped_relayer_fee_pure, validate_outbound_amount_pure, validate_split_bps_pure,
+    MathError,
+};
 use soroban_sdk::{xdr::ToXdr, Bytes, BytesN, Env};
 
 use crate::types::{ClearRailError, LandingAction, LandingHook};
@@ -18,10 +22,19 @@ pub const MINT_RECIPIENT_OFFSET: u32 = 184;
 pub const HOOK_MAGIC: [u8; 4] = *b"CRV1";
 pub const HOOK_COMMITMENT_LEN: u32 = 36;
 
-/// Protocol safety bounds.
-pub const BPS_DENOM: i128 = 10_000;
-pub const MAX_SPLIT_LEGS: u32 = 5;
-pub const STELLAR_TO_EVM_DECIMAL_STEP: i128 = 10; // 7 decimals (Stellar) -> 6 decimals (EVM)
+/// Protocol safety bounds (re-exported from formally verified `clearrail-math`).
+pub const BPS_DENOM: i128 = clearrail_math::BPS_DENOM;
+pub const MAX_SPLIT_LEGS: u32 = clearrail_math::MAX_SPLIT_LEGS as u32;
+pub const STELLAR_TO_EVM_DECIMAL_STEP: i128 = clearrail_math::STELLAR_TO_EVM_DECIMAL_STEP;
+
+pub(crate) fn map_math_err(err: MathError) -> ClearRailError {
+    match err {
+        MathError::InvalidAmount => ClearRailError::InvalidAmount,
+        MathError::DustPrecisionLoss => ClearRailError::DustPrecisionLoss,
+        MathError::InvalidHookParams => ClearRailError::InvalidHookParams,
+        MathError::InsufficientUnallocatedBalance => ClearRailError::InsufficientUnallocatedBalance,
+    }
+}
 
 /// Parsed routing header and hook payload extracted from a raw Circle CCTP V2 `MessageV2`.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -134,22 +147,15 @@ pub fn validate_hook(hook: &LandingHook) -> Result<(), ClearRailError> {
         return Err(ClearRailError::InvalidHookParams);
     }
     if let LandingAction::Split(legs) = &hook.action {
-        let len = legs.len();
-        if len == 0 || len > MAX_SPLIT_LEGS {
+        let len = legs.len() as usize;
+        if len == 0 || len > clearrail_math::MAX_SPLIT_LEGS {
             return Err(ClearRailError::InvalidHookParams);
         }
-        let mut total_bps: u32 = 0;
-        for leg in legs.iter() {
-            if leg.bps == 0 {
-                return Err(ClearRailError::InvalidHookParams);
-            }
-            total_bps = total_bps
-                .checked_add(leg.bps)
-                .ok_or(ClearRailError::InvalidHookParams)?;
+        let mut bps_buf = [0u32; clearrail_math::MAX_SPLIT_LEGS];
+        for (idx, leg) in legs.iter().enumerate() {
+            bps_buf[idx] = leg.bps;
         }
-        if total_bps != BPS_DENOM as u32 {
-            return Err(ClearRailError::InvalidHookParams);
-        }
+        validate_split_bps_pure(&bps_buf[..len]).map_err(map_math_err)?;
     }
     Ok(())
 }
@@ -162,38 +168,17 @@ pub fn compute_capped_relayer_fee(
     sender_max_fee: i128,
     protocol_max_bps: u32,
 ) -> Result<i128, ClearRailError> {
-    if minted_amount <= 0 || requested_fee < 0 || sender_max_fee < 0 {
-        return Err(ClearRailError::InvalidAmount);
-    }
-    let protocol_cap = minted_amount
-        .checked_mul(protocol_max_bps as i128)
-        .and_then(|v| v.checked_div(BPS_DENOM))
-        .ok_or(ClearRailError::InvalidAmount)?;
-
-    let user_and_proto_cap = if sender_max_fee < protocol_cap {
-        sender_max_fee
-    } else {
-        protocol_cap
-    };
-    let final_fee = if requested_fee < user_and_proto_cap {
-        requested_fee
-    } else {
-        user_and_proto_cap
-    };
-    if final_fee >= minted_amount {
-        return Err(ClearRailError::InvalidAmount);
-    }
-    Ok(final_fee)
+    compute_capped_relayer_fee_pure(
+        minted_amount,
+        requested_fee,
+        sender_max_fee,
+        protocol_max_bps,
+    )
+    .map_err(map_math_err)
 }
 
 /// Ensures outbound Stellar (7-decimal) USDC burns do not lose stroop dust when bridged to
 /// 6-decimal EVM/Solana USDC domains.
 pub fn validate_outbound_amount(amount: i128) -> Result<(), ClearRailError> {
-    if amount <= 0 {
-        return Err(ClearRailError::InvalidAmount);
-    }
-    if amount % STELLAR_TO_EVM_DECIMAL_STEP != 0 {
-        return Err(ClearRailError::DustPrecisionLoss);
-    }
-    Ok(())
+    validate_outbound_amount_pure(amount).map_err(map_math_err)
 }

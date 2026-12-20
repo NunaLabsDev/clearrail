@@ -9,6 +9,7 @@ description = "Composable Circle CCTP V2 Cross-Chain Landing Router & Zero-XLM H
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
+clearrail-math = { path = "../../crates/clearrail-math" }
 soroban-sdk = "=30.0.0"
 
 [dev-dependencies]

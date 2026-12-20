@@ -377,6 +377,7 @@ dependencies = [
 name = "clearrail"
 version = "0.2.0"
 dependencies = [
+ "clearrail-math",
  "proptest",
  "soroban-sdk",
 ]
@@ -387,6 +388,10 @@ version = "0.2.0"
 dependencies = [
  "soroban-sdk",
 ]
+
+[[package]]
+name = "clearrail-math"
+version = "0.2.0"
 
 [[package]]
 name = "cmov"

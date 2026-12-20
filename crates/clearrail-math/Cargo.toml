@@ -1,0 +1,12 @@
+[package]
+name = "clearrail-math"
+version = "0.2.0"
+edition = "2021"
+license = "MIT"
+description = "Pure no_std arithmetic & safety core for ClearRail CCTP V2 with Kani formal verification harnesses"
+
+[lib]
+crate-type = ["rlib"]
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(kani)'] }

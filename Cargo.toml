@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["contracts/clearrail", "contracts/demo-vault"]
+members = ["crates/clearrail-math", "contracts/clearrail", "contracts/demo-vault"]
 
 [profile.release]
 opt-level = "z"

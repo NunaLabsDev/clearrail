@@ -12,13 +12,16 @@ use soroban_sdk::{
 };
 
 use crate::cctp::{
-    compute_capped_relayer_fee, compute_hook_commitment, parse_cctp_v2_message, validate_hook,
-    validate_outbound_amount, verify_hook_commitment, BPS_DENOM, MESSAGE_V2_VERSION,
-    STELLAR_TO_EVM_DECIMAL_STEP,
+    compute_capped_relayer_fee, compute_hook_commitment, map_math_err, parse_cctp_v2_message,
+    validate_hook, verify_hook_commitment, MESSAGE_V2_VERSION,
 };
 use crate::types::{
     ClearRailError, DataKey, LandingAction, LandingHook, LandingPreview, LandingReceipt,
     RouterConfig, RouterStats,
+};
+use clearrail_math::{
+    compute_split_payouts_pure, validate_outbound_amount_and_fee_pure,
+    validate_unallocated_rescue_pure, MAX_SPLIT_LEGS,
 };
 
 contractmeta!(key = "version", val = "0.2.0");
@@ -29,7 +32,7 @@ contractmeta!(
 contractmeta!(key = "protocol", val = "Circle CCTP V2 Domain 27");
 
 /// Hard protocol ceiling for relayer fee reimbursement (50 bps = 0.50%).
-pub const HARD_MAX_RELAYER_FEE_BPS: u32 = 50;
+pub const HARD_MAX_RELAYER_FEE_BPS: u32 = clearrail_math::HARD_MAX_RELAYER_FEE_BPS;
 /// Circle CCTP V2 Stellar domain ID.
 pub const STELLAR_CCTP_DOMAIN: u32 = 27;
 /// Persistent & Instance storage TTL thresholds (~14 days threshold, ~30 days extension).
@@ -189,21 +192,20 @@ fn compute_split_payouts(
     net_amount: i128,
     legs: &Vec<crate::types::SplitLeg>,
 ) -> Result<(Vec<i128>, i128), ClearRailError> {
-    let mut payouts: Vec<i128> = Vec::new(env);
-    let mut distributed: i128 = 0;
-    for leg in legs.iter() {
-        let share = net_amount
-            .checked_mul(leg.bps as i128)
-            .and_then(|v| v.checked_div(BPS_DENOM))
-            .ok_or(ClearRailError::InvalidAmount)?;
-        distributed = distributed
-            .checked_add(share)
-            .ok_or(ClearRailError::InvalidAmount)?;
-        payouts.push_back(share);
+    let len = legs.len() as usize;
+    if len == 0 || len > MAX_SPLIT_LEGS {
+        return Err(ClearRailError::InvalidHookParams);
     }
-    let remainder = net_amount
-        .checked_sub(distributed)
-        .ok_or(ClearRailError::InvalidAmount)?;
+    let mut bps_buf = [0u32; MAX_SPLIT_LEGS];
+    for (idx, leg) in legs.iter().enumerate() {
+        bps_buf[idx] = leg.bps;
+    }
+    let (raw_payouts, count, remainder) =
+        compute_split_payouts_pure(net_amount, &bps_buf[..len]).map_err(map_math_err)?;
+    let mut payouts: Vec<i128> = Vec::new(env);
+    for share in raw_payouts.iter().take(count) {
+        payouts.push_back(*share);
+    }
     Ok((payouts, remainder))
 }
 
@@ -542,17 +544,14 @@ impl ClearRailRouter {
     /// credits can never be touched.
     pub fn rescue_unallocated(env: Env, to: Address, amount: i128) -> Result<(), ClearRailError> {
         let cfg = require_admin(&env)?;
-        if amount <= 0 {
-            return Err(ClearRailError::InvalidAmount);
-        }
         let self_addr = env.current_contract_address();
         let usdc = TokenClient::new(&env, &cfg.usdc_token);
-        let unallocated = usdc
-            .balance(&self_addr)
-            .saturating_sub(read_claimable_total(&env));
-        if amount > unallocated {
-            return Err(ClearRailError::InsufficientUnallocatedBalance);
-        }
+        validate_unallocated_rescue_pure(
+            usdc.balance(&self_addr),
+            read_claimable_total(&env),
+            amount,
+        )
+        .map_err(map_math_err)?;
         usdc.transfer(&self_addr, MuxedAddress::from(to), &amount);
         Ok(())
     }
@@ -581,12 +580,8 @@ impl ClearRailRouter {
             return Err(ClearRailError::ContractPaused);
         }
         caller.require_auth();
-        validate_outbound_amount(amount)?;
-        if max_fee < 0
-            || max_fee >= amount
-            || max_fee % STELLAR_TO_EVM_DECIMAL_STEP != 0
-            || destination_domain == cfg.local_domain
-        {
+        validate_outbound_amount_and_fee_pure(amount, max_fee).map_err(map_math_err)?;
+        if destination_domain == cfg.local_domain {
             return Err(ClearRailError::InvalidAmount);
         }
 

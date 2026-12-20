@@ -63,13 +63,19 @@ cargo test --workspace
 stellar contract build --optimize
 ```
 
-### 2. Verify Live ClearRailRouter v0.2.0 on Stellar Testnet (Zero Keys Needed)
+### 2. Run Machine-Checked Formal Verification (Kani + Z3 SMT)
+```bash
+./scripts/verify-formal.sh
+```
+Proves **6 bit-precise Kani harnesses** over `crates/clearrail-math` (relayer fee caps, exact 5-leg split conservation, 7→6 decimal dust/fee guard, `rescue_unallocated` escrow isolation, invalid BPS & negative fee rejection) plus **4 unbounded Z3 SMT-LIB2 theorems** over $\mathbb{Z}$ (`formal/invariants.smt2`, also enforced in CI). *(Certora Sunbeam Soroban WASM verification is planned once a `CERTORAKEY` is provisioned for pre-Mainnet audit.)*
+
+### 3. Verify Live ClearRailRouter v0.2.0 on Stellar Testnet (Zero Keys Needed)
 ```bash
 ./scripts/verify-live.sh
 ```
 Asserts `version == 2`, official Circle Domain 27 `get_config`, live `simulate_landing` for `Split` (95%/5% + 25 bps cap) and `VaultDeposit` (targeting `ClearRailDemoVault`), CAP-84 `W...` muxed contract commitment generation, `get_stats`, and `get_claimable_total`.
 
-### 3. Run the Web App Locally
+### 4. Run the Web App Locally
 ```bash
 cd web
 cp .env.example .env
