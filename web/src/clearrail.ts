@@ -223,9 +223,14 @@ export function buildHookScVal(params: LandingHookParams): xdr.ScVal {
   ]);
 }
 
-async function simulateRead(env: AppEnv, method: string, args: xdr.ScVal[]): Promise<unknown> {
+async function simulateContractRead(
+  env: AppEnv,
+  contractId: string,
+  method: string,
+  args: xdr.ScVal[],
+): Promise<unknown> {
   const server = getRpcServer(env.VITE_RPC_URL);
-  const contract = new Contract(env.VITE_CONTRACT_ID);
+  const contract = new Contract(contractId);
   const dummyAccount = new Account(env.VITE_SIM_SOURCE, "0");
 
   const tx = new TransactionBuilder(dummyAccount, {
@@ -241,6 +246,34 @@ async function simulateRead(env: AppEnv, method: string, args: xdr.ScVal[]): Pro
     throw new Error(rpc.Api.isSimulationError(sim) ? sim.error : "Simulation failed");
   }
   return scValToNative(sim.result.retval);
+}
+
+async function simulateRead(env: AppEnv, method: string, args: xdr.ScVal[]): Promise<unknown> {
+  return simulateContractRead(env, env.VITE_CONTRACT_ID, method, args);
+}
+
+async function simulateRawError(
+  env: AppEnv,
+  op: xdr.Operation,
+): Promise<{ ok: true; value: unknown } | { ok: false; error: string }> {
+  const server = getRpcServer(env.VITE_RPC_URL);
+  const dummyAccount = new Account(env.VITE_SIM_SOURCE, "0");
+  const tx = new TransactionBuilder(dummyAccount, {
+    fee: BASE_FEE,
+    networkPassphrase: env.VITE_NETWORK_PASSPHRASE,
+  })
+    .addOperation(op)
+    .setTimeout(30)
+    .build();
+
+  const sim = await server.simulateTransaction(tx);
+  if (rpc.Api.isSimulationSuccess(sim) && sim.result?.retval) {
+    return { ok: true, value: scValToNative(sim.result.retval) };
+  }
+  return {
+    ok: false,
+    error: rpc.Api.isSimulationError(sim) ? sim.error : "Simulation returned no result",
+  };
 }
 
 export async function fetchRouterConfig(env: AppEnv): Promise<RouterConfigView> {
@@ -553,4 +586,493 @@ export function formatUsdc7(stroops: bigint): string {
   const whole = stroops / 10_000_000n;
   const frac = (stroops % 10_000_000n).toString().padStart(7, "0").slice(0, 4);
   return `${whole.toLocaleString("en-US")}.${frac} USDC`;
+}
+
+// -----------------------------------------------------------------------------
+// Verified Live Cross-Chain Receipts (from deployments/testnet.json)
+// -----------------------------------------------------------------------------
+
+export interface VerifiedProof {
+  id: string;
+  direction: "inbound" | "outbound";
+  title: string;
+  routeLabel: string;
+  amountLabel: string;
+  sourceDomain: number;
+  irisTxHash: string;
+  stellarTxHash: string;
+  externalExplorerUrl?: string;
+  nonceHex?: string;
+  tag: string;
+}
+
+export const VERIFIED_PROOFS: VerifiedProof[] = [
+  {
+    id: "eth-to-vault",
+    direction: "inbound",
+    title: "Ethereum Sepolia → Stellar Auto-Vault",
+    routeLabel: "Domain 0 → 27 · Fast Transfer",
+    amountLabel: "$5.00 USDC → $4.9945 in Vault",
+    sourceDomain: 0,
+    irisTxHash: "0xe052c38161764a2b767640822dd92f3a0ac519a3cae8605b0f1efcb4f3d3410d",
+    stellarTxHash: "7d2c55204b2e4ce04a1f272a9578e86a194f94d245f8a3de7478de91bb0451ec",
+    externalExplorerUrl:
+      "https://sepolia.etherscan.io/tx/0xe052c38161764a2b767640822dd92f3a0ac519a3cae8605b0f1efcb4f3d3410d",
+    nonceHex: "39afbdcef8553785204b7d219957c80fe335af603666fd1a05b218b77226e289",
+    tag: "VaultDeposit",
+  },
+  {
+    id: "classic-to-base",
+    direction: "outbound",
+    title: "Classic Stellar (G...) → Base Sepolia",
+    routeLabel: "Domain 27 → 6 · 7→6 Dec Guard",
+    amountLabel: "$1.00 USDC (Dust-Guarded 7→6 dec)",
+    sourceDomain: 27,
+    irisTxHash: "6833ef818504f7254899a0dc9c01354fb8a8b1e9d7a5e79997211d87cc5ae41a",
+    stellarTxHash: "6833ef818504f7254899a0dc9c01354fb8a8b1e9d7a5e79997211d87cc5ae41a",
+    tag: "Classic G...",
+  },
+  {
+    id: "passkey-to-base",
+    direction: "outbound",
+    title: "Passkey Smart Account (C...) → Base Sepolia",
+    routeLabel: "Domain 27 → 6 · secp256r1 WebAuthn",
+    amountLabel: "$1.00 USDC (Passkey Smart Account)",
+    sourceDomain: 27,
+    irisTxHash: "1112ba43516f3e3b2fdd8d4256cea59bed489291097cb1c11f669be82ca120dd",
+    stellarTxHash: "1112ba43516f3e3b2fdd8d4256cea59bed489291097cb1c11f669be82ca120dd",
+    tag: "Passkey C...",
+  },
+];
+
+// -----------------------------------------------------------------------------
+// Reflector On-Chain Oracles (FX Local Currency + Live XLM/USDC Gas Telemetry)
+// -----------------------------------------------------------------------------
+
+export type DisplayCurrency = "USD" | "BRL" | "ARS" | "EUR" | "THB";
+export type FiatCurrency = Exclude<DisplayCurrency, "USD">;
+
+export interface ReflectorRatesView {
+  fxUsdPerUnit14: Partial<Record<FiatCurrency, bigint>>;
+  xlmUsd14: bigint | null;
+  usdcUsd14: bigint | null;
+  timestamp: number | null;
+}
+
+const REFLECTOR_FIAT_SYMBOLS: FiatCurrency[] = ["BRL", "ARS", "EUR", "THB"];
+
+async function readReflectorLastPrice(
+  env: AppEnv,
+  oracleContractId: string,
+  symbol: string,
+): Promise<{ price: bigint; timestamp: number } | null> {
+  const assetArg = xdr.ScVal.scvVec([
+    xdr.ScVal.scvSymbol("Other"),
+    xdr.ScVal.scvSymbol(symbol),
+  ]);
+  const res = await simulateContractRead(env, oracleContractId, "lastprice", [assetArg]);
+  if (!res || typeof res !== "object") return null;
+  const rec = res as Record<string, unknown>;
+  const price = toBigInt(rec.price);
+  if (price <= 0n) return null;
+  return {
+    price,
+    timestamp: Number(toBigInt(rec.timestamp)),
+  };
+}
+
+export async function fetchReflectorRates(env: AppEnv): Promise<ReflectorRatesView> {
+  const queries = await Promise.allSettled([
+    ...REFLECTOR_FIAT_SYMBOLS.map((sym) => readReflectorLastPrice(env, env.VITE_REFLECTOR_FX_ID, sym)),
+    readReflectorLastPrice(env, env.VITE_REFLECTOR_EXT_ID, "XLM"),
+    readReflectorLastPrice(env, env.VITE_REFLECTOR_EXT_ID, "USDC"),
+  ]);
+
+  const fxUsdPerUnit14: Partial<Record<FiatCurrency, bigint>> = {};
+  let latestTs: number | null = null;
+
+  REFLECTOR_FIAT_SYMBOLS.forEach((sym, idx) => {
+    const settled = queries[idx];
+    if (settled?.status === "fulfilled" && settled.value) {
+      fxUsdPerUnit14[sym] = settled.value.price;
+      if (latestTs === null || settled.value.timestamp > latestTs) {
+        latestTs = settled.value.timestamp;
+      }
+    }
+  });
+
+  const xlmSettled = queries[REFLECTOR_FIAT_SYMBOLS.length];
+  const usdcSettled = queries[REFLECTOR_FIAT_SYMBOLS.length + 1];
+
+  const xlmUsd14 = xlmSettled?.status === "fulfilled" && xlmSettled.value ? xlmSettled.value.price : null;
+  const usdcUsd14 =
+    usdcSettled?.status === "fulfilled" && usdcSettled.value ? usdcSettled.value.price : null;
+
+  if (xlmSettled?.status === "fulfilled" && xlmSettled.value) {
+    latestTs = Math.max(latestTs ?? 0, xlmSettled.value.timestamp);
+  }
+
+  return { fxUsdPerUnit14, xlmUsd14, usdcUsd14, timestamp: latestTs };
+}
+
+/**
+ * Formats a 7-decimal USDC stroop amount in USD or Reflector live fiat currency.
+ * Reflector FX returns USD per 1 unit of fiat currency scaled by 10^14, so:
+ *   fiat = (stroops / 1e7) / (rate14 / 1e14).
+ */
+export function formatInCurrency(
+  stroops: bigint,
+  currency: DisplayCurrency,
+  rates: ReflectorRatesView | null,
+): string {
+  const usd = Number(stroops) / 1e7;
+  if (currency === "USD") {
+    const maxFrac = usd > 0 && usd < 1 ? 4 : 2;
+    return new Intl.NumberFormat("en-US", {
+      style: "currency",
+      currency: "USD",
+      minimumFractionDigits: 2,
+      maximumFractionDigits: maxFrac,
+    }).format(usd);
+  }
+
+  const rate14 = rates?.fxUsdPerUnit14[currency];
+  if (!rate14 || rate14 <= 0n) {
+    return new Intl.NumberFormat("en-US", {
+      style: "currency",
+      currency: "USD",
+      minimumFractionDigits: 2,
+      maximumFractionDigits: usd > 0 && usd < 1 ? 4 : 2,
+    }).format(usd);
+  }
+
+  const usdPerFiat = Number(rate14) / 1e14;
+  const fiatAmount = usd / usdPerFiat;
+  return new Intl.NumberFormat("en-US", {
+    style: "currency",
+    currency,
+    maximumFractionDigits: currency === "ARS" ? 0 : 2,
+  }).format(fiatAmount);
+}
+
+export function formatXlmUsd(xlmUsd14: bigint | null): string {
+  if (!xlmUsd14 || xlmUsd14 <= 0n) return "—";
+  const price = Number(xlmUsd14) / 1e14;
+  return `$${price.toFixed(4)}`;
+}
+
+export function estimateGasUsd(xlmUsd14: bigint | null): string {
+  if (!xlmUsd14 || xlmUsd14 <= 0n) return "~$0.0001";
+  const gasUsd = 0.001 * (Number(xlmUsd14) / 1e14);
+  return `~$${gasUsd.toFixed(4)}`;
+}
+
+// -----------------------------------------------------------------------------
+// Live On-Chain Receipt Reader
+// -----------------------------------------------------------------------------
+
+export interface LandingReceiptView {
+  mintedAmount: bigint;
+  relayerFee: bigint;
+  netAmount: bigint;
+  memoId: bigint;
+  fallbackUsed: boolean;
+  settledAt: number;
+  recipient: string;
+}
+
+export async function fetchLandingReceipt(
+  env: AppEnv,
+  sourceDomain: number,
+  nonceHex: string,
+): Promise<LandingReceiptView | null> {
+  const raw = await simulateRead(env, "get_receipt", [
+    nativeToScVal(sourceDomain, { type: "u32" }),
+    nativeToScVal(hexToBytes(nonceHex), { type: "bytes" }),
+  ]);
+  if (!raw || typeof raw !== "object") return null;
+  const rec = raw as Record<string, unknown>;
+  return {
+    mintedAmount: toBigInt(rec.minted_amount),
+    relayerFee: toBigInt(rec.relayer_fee),
+    netAmount: toBigInt(rec.net_amount),
+    memoId: toBigInt(rec.memo_id),
+    fallbackUsed: Boolean(rec.fallback_used),
+    settledAt: Number(toBigInt(rec.settled_at)),
+    recipient: String(rec.recipient ?? ""),
+  };
+}
+
+// -----------------------------------------------------------------------------
+// Live On-Chain Security Verifier ("Try to Break ClearRail")
+// -----------------------------------------------------------------------------
+
+export type AttackTestId =
+  | "relayer-overcharge"
+  | "tampered-recipient"
+  | "replay-settled"
+  | "invalid-split"
+  | "dust-burn";
+
+export interface AttackSpec {
+  id: AttackTestId;
+  title: string;
+  attempt: string;
+  defense: string;
+}
+
+export const ATTACK_SPECS: AttackSpec[] = [
+  {
+    id: "relayer-overcharge",
+    title: "Greedy Relayer Fee",
+    attempt: "Tries to charge a $50 fee on a $100 transfer.",
+    defense: "Hard-capped on-chain at 0.25% ($0.25 max on Testnet).",
+  },
+  {
+    id: "tampered-recipient",
+    title: "Swapped Recipient Hook",
+    attempt: "Alters the destination wallet after the source-chain burn.",
+    defense: "36-byte CRV1 SHA-256 commitment rejects the mismatch (Error #8).",
+  },
+  {
+    id: "replay-settled",
+    title: "Replay Old Transfer",
+    attempt: "Submits the real settled Ethereum Sepolia proof a second time.",
+    defense: "Nonce receipt check blocks double-settlement (Error #12).",
+  },
+  {
+    id: "invalid-split",
+    title: "Split Over 100%",
+    attempt: "Creates a 2-way split totaling 120% (60% + 60%).",
+    defense: "On-chain math rejects invalid basis points (Error #9).",
+  },
+  {
+    id: "dust-burn",
+    title: "Decimal Rounding Dust",
+    attempt: "Burns 1.0000003 USDC from Stellar (7 dec) to Base (6 dec).",
+    defense: "Blocks unaligned stroops before funds leave Stellar (Error #13).",
+  },
+];
+
+export interface AttackTestResult {
+  id: AttackTestId;
+  passed: boolean;
+  code: string;
+  headline: string;
+  detail: string;
+  elapsedMs: number;
+}
+
+let cachedVerifiedIrisMsg: { message: Uint8Array; attestation: Uint8Array } | null = null;
+
+async function getVerifiedIrisPayload(env: AppEnv): Promise<{ message: Uint8Array; attestation: Uint8Array }> {
+  if (cachedVerifiedIrisMsg) return cachedVerifiedIrisMsg;
+  const ethProof = VERIFIED_PROOFS[0];
+  if (!ethProof) {
+    throw new Error("Missing verified proof metadata");
+  }
+  const st = await checkIrisAttestation(env, ethProof.sourceDomain, ethProof.irisTxHash);
+  if (st.status !== "complete" || !st.message || !st.attestation) {
+    throw new Error(`Circle IRIS returned status "${st.status}" for verified proof.`);
+  }
+  cachedVerifiedIrisMsg = {
+    message: hexToBytes(st.message),
+    attestation: hexToBytes(st.attestation),
+  };
+  return cachedVerifiedIrisMsg;
+}
+
+export async function runSecurityAttackTest(
+  env: AppEnv,
+  attackId: AttackTestId,
+): Promise<AttackTestResult> {
+  const start = performance.now();
+  const contract = new Contract(env.VITE_CONTRACT_ID);
+  const done = (passed: boolean, code: string, headline: string, detail: string): AttackTestResult => ({
+    id: attackId,
+    passed,
+    code,
+    headline,
+    detail,
+    elapsedMs: Math.round(performance.now() - start),
+  });
+
+  try {
+    if (attackId === "relayer-overcharge") {
+      const hookVal = buildHookScVal({
+        recipient: env.VITE_SIM_SOURCE,
+        action: "Direct",
+        maxRelayerFee: 500_000_000n, // $50 user cap
+        memoId: 1n,
+      });
+      const res = await simulateRawError(
+        env,
+        contract.call(
+          "simulate_landing",
+          nativeToScVal(1_000_000_000n, { type: "i128" }), // $100
+          nativeToScVal(500_000_000n, { type: "i128" }), // $50 requested
+          hookVal,
+        ),
+      );
+      if (res.ok && res.value && typeof res.value === "object") {
+        const rec = res.value as Record<string, unknown>;
+        const fee = toBigInt(rec.relayer_fee);
+        const net = toBigInt(rec.net_amount);
+        const passed = fee === 2_500_000n && net === 997_500_000n;
+        return done(
+          passed,
+          passed ? "CAPPED AT 0.25% ($0.25)" : `UNEXPECTED FEE ${fee.toString()}`,
+          passed ? "Fee forced down to $0.25" : "Unexpected fee result",
+          passed
+            ? "Requested $50.00 on $100.00 gross; router capped fee at $0.25 and delivered $99.75."
+            : `Received fee=${fee.toString()}, net=${net.toString()}.`,
+        );
+      }
+      return done(false, "SIM_FAILED", "Simulation failed", res.ok ? "Empty response" : res.error);
+    }
+
+    if (attackId === "tampered-recipient" || attackId === "replay-settled") {
+      const { message, attestation } = await getVerifiedIrisPayload(env);
+      const payload = new Uint8Array(message);
+      if (attackId === "tampered-recipient") {
+        // Flip 1 byte in nonce to bypass AlreadySettled (#12) and hit HookCommitmentMismatch (#8).
+        payload[12] = (payload[12] ?? 0) ^ 0xff;
+      }
+
+      const hookVal = buildHookScVal({
+        recipient: env.VITE_SIM_SOURCE,
+        action: "Direct",
+        maxRelayerFee: 50_000n,
+        memoId: 999_999n,
+      });
+
+      const res = await simulateRawError(
+        env,
+        contract.call(
+          "execute_landing",
+          nativeToScVal(payload, { type: "bytes" }),
+          nativeToScVal(attestation, { type: "bytes" }),
+          new Address(env.VITE_SIM_SOURCE).toScVal(),
+          nativeToScVal(0n, { type: "i128" }),
+          hookVal,
+        ),
+      );
+
+      if (attackId === "tampered-recipient") {
+        const passed = !res.ok && res.error.includes("Error(Contract, #8)");
+        return done(
+          passed,
+          passed ? "Error #8 · HookCommitmentMismatch" : "UNEXPECTED_RESULT",
+          passed ? "Blocked on-chain" : "Attack was not rejected as expected",
+          passed
+            ? "Router hashed the substituted hook and rejected it against the source-chain CRV1 commitment."
+            : res.ok
+              ? "Call unexpectedly succeeded."
+              : res.error.slice(0, 160),
+        );
+      }
+
+      const passed = !res.ok && res.error.includes("Error(Contract, #12)");
+      return done(
+        passed,
+        passed ? "Error #12 · AlreadySettled" : "UNEXPECTED_RESULT",
+        passed ? "Blocked on-chain" : "Attack was not rejected as expected",
+        passed
+          ? "Router matched the (source_domain, nonce) receipt already stored in Persistent storage."
+          : res.ok
+            ? "Call unexpectedly succeeded."
+            : res.error.slice(0, 160),
+      );
+    }
+
+    if (attackId === "invalid-split") {
+      const badLeg = (dest: string) =>
+        xdr.ScVal.scvMap([
+          new xdr.ScMapEntry({
+            key: xdr.ScVal.scvSymbol("bps"),
+            val: nativeToScVal(6000, { type: "u32" }),
+          }),
+          new xdr.ScMapEntry({
+            key: xdr.ScVal.scvSymbol("destination"),
+            val: new Address(dest).toScVal(),
+          }),
+        ]);
+      const badHook = xdr.ScVal.scvMap([
+        new xdr.ScMapEntry({
+          key: xdr.ScVal.scvSymbol("action"),
+          val: xdr.ScVal.scvVec([
+            xdr.ScVal.scvSymbol("Split"),
+            xdr.ScVal.scvVec([badLeg(env.VITE_SIM_SOURCE), badLeg(env.VITE_DEMO_SECONDARY_RECIPIENT)]),
+          ]),
+        }),
+        new xdr.ScMapEntry({
+          key: xdr.ScVal.scvSymbol("max_relayer_fee"),
+          val: nativeToScVal(5_000_000n, { type: "i128" }),
+        }),
+        new xdr.ScMapEntry({
+          key: xdr.ScVal.scvSymbol("memo_id"),
+          val: nativeToScVal(1n, { type: "u64" }),
+        }),
+        new xdr.ScMapEntry({
+          key: xdr.ScVal.scvSymbol("recipient"),
+          val: new Address(env.VITE_SIM_SOURCE).toScVal(),
+        }),
+      ]);
+
+      const res = await simulateRawError(
+        env,
+        contract.call(
+          "simulate_landing",
+          nativeToScVal(1_000_000_000n, { type: "i128" }),
+          nativeToScVal(100_000n, { type: "i128" }),
+          badHook,
+        ),
+      );
+      const passed = !res.ok && res.error.includes("Error(Contract, #9)");
+      return done(
+        passed,
+        passed ? "Error #9 · InvalidHookParams" : "UNEXPECTED_RESULT",
+        passed ? "Blocked on-chain" : "Attack was not rejected as expected",
+        passed
+          ? "Router rejected 6,000 + 6,000 = 12,000 bps (must equal exactly 10,000 bps = 100%)."
+          : res.ok
+            ? "Call unexpectedly succeeded."
+            : res.error.slice(0, 160),
+      );
+    }
+
+    // dust-burn
+    const res = await simulateRawError(
+      env,
+      contract.call(
+        "bridge_out",
+        new Address(env.VITE_SIM_SOURCE).toScVal(),
+        nativeToScVal(10_000_003n, { type: "i128" }), // 1.0000003 USDC
+        nativeToScVal(6, { type: "u32" }),
+        nativeToScVal(new Uint8Array(32).fill(1), { type: "bytes" }),
+        nativeToScVal(new Uint8Array(32), { type: "bytes" }),
+        nativeToScVal(100_000n, { type: "i128" }),
+        nativeToScVal(1000, { type: "u32" }),
+        nativeToScVal(new Uint8Array(0), { type: "bytes" }),
+      ),
+    );
+    const passed = !res.ok && res.error.includes("Error(Contract, #13)");
+    return done(
+      passed,
+      passed ? "Error #13 · DustPrecisionLoss" : "UNEXPECTED_RESULT",
+      passed ? "Blocked on-chain" : "Attack was not rejected as expected",
+      passed
+        ? "Router refused 10,000,003 stroops (% 10 == 3) so zero decimal dust can be truncated on Base."
+        : res.ok
+          ? "Call unexpectedly succeeded."
+          : res.error.slice(0, 160),
+    );
+  } catch (e) {
+    return done(
+      false,
+      "RPC_ERROR",
+      "Network error during check",
+      e instanceof Error ? e.message : "Unknown RPC error",
+    );
+  }
 }

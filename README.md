@@ -29,6 +29,24 @@ Circle CCTP V2 is live on Stellar (`Domain 27`), eliminating wrapped-token bridg
 
 ---
 
+## 60-Second Zero-Wallet Judge Walkthrough
+
+Open **[`https://clearrail.pages.dev`](https://clearrail.pages.dev)** — no wallet, seed phrase, or testnet XLM needed:
+
+1. **See How Your Money Arrives (Live Simulator):** Click any preset (*Send Home & Save*, *Auto-Save in Vault*, or *Direct to Passkey Wallet*) and switch currencies (`USD`, `BRL`, `ARS`, `EUR`, `THB`) powered by live **Reflector FX** rates on Stellar Testnet.
+2. **Try to Break ClearRail (5 Live On-Chain Attack Tests):** Click **`Run All 5 Attacks on Live Testnet`** to fire real simulations against `ClearRailRouter v0.2.0` — greedy relayer fee cap (`0.25%`), tampered recipient hook (`Error #8`), replay of the settled Ethereum Sepolia proof (`Error #12`), split over 100% (`Error #9`), and 7→6 decimal dust burn (`Error #13`).
+3. **Verify Live Cross-Chain Receipts:** Click **`Verify Live on Circle IRIS & Stellar`** to cross-check `status: complete` on Circle IRIS V2 Sandbox for all 3 real cross-chain transactions plus the persisted `get_receipt` on-chain record.
+4. **Developer Tools Drawer (Optional):** Expand the collapsible drawer for full CAP-84 `W...` derivation, raw 36-byte `CRV1` EVM parameters, MetaMask burn helper (Base/Ethereum Sepolia), and the Testnet zero-XLM relayer.
+
+### Ecosystem Tool Integrations (Live on Stellar Testnet)
+
+- **Reflector On-Chain Oracles (SEP-40):**
+  - Reflector FX (`CCSSOHTBL3LEWUCBBEB5NJFC2OKFRC74OWEIJIZLRJBGAAU4VMU5NV4W`) — live local-currency equivalents (`BRL`, `ARS`, `EUR`, `THB`).
+  - Reflector External (`CCYOZJCOPG34LLQQ7N24YXBM7LL62R7ONMZ3G6WZAAYPB5OYKOMJRN63`) — live `XLM`/`USDC` gas-sponsorship telemetry.
+- **Passkey Smart Wallets (`secp256r1` `C...`):** Verified live `bridge_out` tx [`1112ba43...120dd`](https://stellar.expert/explorer/testnet/tx/1112ba43516f3e3b2fdd8d4256cea59bed489291097cb1c11f669be82ca120dd) (`ledger 6352297`) from WebAuthn Smart Account `CBIG24XIF4AFPYI4BCRJLINLVL422L3XUHOKUKTT6NKRYJ2EWWRHPXEP` to Base Sepolia.
+
+---
+
 ## Live Stellar Testnet Deployment (v0.2.0 — Verified On-Chain)
 
 | Artifact | Value |

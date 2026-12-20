@@ -7,6 +7,9 @@ const EnvSchema = z.object({
   VITE_DEMO_VAULT_ID: z.string().regex(/^C[A-Z2-7]{55}$/, "Must be a valid Soroban C... contract ID"),
   VITE_SIM_SOURCE: z.string().regex(/^G[A-Z2-7]{55}$/, "Must be a valid Stellar G... public key"),
   VITE_IRIS_API_URL: z.string().url(),
+  VITE_REFLECTOR_FX_ID: z.string().regex(/^C[A-Z2-7]{55}$/, "Must be a valid Soroban C... contract ID"),
+  VITE_REFLECTOR_EXT_ID: z.string().regex(/^C[A-Z2-7]{55}$/, "Must be a valid Soroban C... contract ID"),
+  VITE_DEMO_SECONDARY_RECIPIENT: z.string().regex(/^G[A-Z2-7]{55}$/, "Must be a valid Stellar G... public key"),
 });
 
 export type AppEnv = z.infer<typeof EnvSchema>;
@@ -19,5 +22,8 @@ export function loadEnv(): AppEnv {
     VITE_DEMO_VAULT_ID: import.meta.env.VITE_DEMO_VAULT_ID,
     VITE_SIM_SOURCE: import.meta.env.VITE_SIM_SOURCE,
     VITE_IRIS_API_URL: import.meta.env.VITE_IRIS_API_URL,
+    VITE_REFLECTOR_FX_ID: import.meta.env.VITE_REFLECTOR_FX_ID,
+    VITE_REFLECTOR_EXT_ID: import.meta.env.VITE_REFLECTOR_EXT_ID,
+    VITE_DEMO_SECONDARY_RECIPIENT: import.meta.env.VITE_DEMO_SECONDARY_RECIPIENT,
   });
 }
