@@ -681,6 +681,16 @@ async function readReflectorLastPrice(
   };
 }
 
+export async function fetchClaimableBalance(
+  env: AppEnv,
+  ownerAddress: string,
+): Promise<bigint> {
+  const raw = await simulateRead(env, "claimable_balance", [
+    new Address(ownerAddress).toScVal(),
+  ]);
+  return toBigInt(raw);
+}
+
 export async function fetchReflectorRates(env: AppEnv): Promise<ReflectorRatesView> {
   const queries = await Promise.allSettled([
     ...REFLECTOR_FIAT_SYMBOLS.map((sym) => readReflectorLastPrice(env, env.VITE_REFLECTOR_FX_ID, sym)),

@@ -20,6 +20,7 @@ import {
   encodeMuxedContractId,
   estimateGasUsd,
   executeZeroXlmLandingTestnet,
+  fetchClaimableBalance,
   fetchLandingReceipt,
   fetchReflectorRates,
   fetchRouterConfig,
@@ -129,6 +130,7 @@ export function App() {
   const [stats, setStats] = useState<RouterStatsView | null>(null);
   const [rates, setRates] = useState<ReflectorRatesView | null>(null);
   const [wallets, setWallets] = useState<DemoWalletsStatus | null>(null);
+  const [secondaryEscrowStroops, setSecondaryEscrowStroops] = useState<bigint | null>(null);
   const [walletsLoading, setWalletsLoading] = useState(false);
   const [currency, setCurrency] = useState<DisplayCurrency>("USD");
   const [activeTab, setActiveTab] = useState<LabTab>("inbound");
@@ -190,16 +192,18 @@ export function App() {
   }, []);
 
   const refreshMeta = useCallback(async () => {
-    const [cfgRes, stRes, rateRes, walletsRes] = await Promise.allSettled([
+    const [cfgRes, stRes, rateRes, walletsRes, escrowRes] = await Promise.allSettled([
       fetchRouterConfig(env),
       fetchRouterStats(env),
       fetchReflectorRates(env),
       fetchDemoWalletsStatus(),
+      fetchClaimableBalance(env, env.VITE_DEMO_SECONDARY_RECIPIENT),
     ]);
     if (cfgRes.status === "fulfilled") setConfig(cfgRes.value);
     if (stRes.status === "fulfilled") setStats(stRes.value);
     if (rateRes.status === "fulfilled") setRates(rateRes.value);
     if (walletsRes.status === "fulfilled" && walletsRes.value) setWallets(walletsRes.value);
+    if (escrowRes.status === "fulfilled") setSecondaryEscrowStroops(escrowRes.value);
   }, [env]);
 
   useEffect(() => {
@@ -537,6 +541,14 @@ export function App() {
                 <div className="wallet-explain">
                   Intentionally has no USDC trustline — proves ClearRail saves funds in escrow
                   instead of failing.
+                  {secondaryEscrowStroops !== null && secondaryEscrowStroops > 0n && (
+                    <>
+                      {" "}
+                      <strong className="gold-text num">
+                        Protected escrow: {formatUsdc7(secondaryEscrowStroops)}
+                      </strong>
+                    </>
+                  )}
                 </div>
               </div>
               <div className="wallet-right num">

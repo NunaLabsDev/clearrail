@@ -21,5 +21,10 @@
     "@vitejs/plugin-react": "^4.3.4",
     "typescript": "^5.7.2",
     "vite": "^6.2.0"
+  },
+  "pnpm": {
+    "overrides": {
+      "axios": ">=1.23.0"
+    }
   }
 }

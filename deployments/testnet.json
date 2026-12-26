@@ -48,6 +48,25 @@
       "iris_url": "https://iris-api-sandbox.circle.com/v2/messages/27?transactionHash=1112ba43516f3e3b2fdd8d4256cea59bed489291097cb1c11f669be82ca120dd",
       "explorer_url": "https://stellar.expert/explorer/testnet/tx/1112ba43516f3e3b2fdd8d4256cea59bed489291097cb1c11f669be82ca120dd"
     },
+    "execute_landing_split_escrow_lab": {
+      "stellar_tx_hash": "8b2ada5bb089e7537e1d4ed90e27dcd50bf7fa2b03170ae686a8fb7e6aace97d",
+      "eth_sepolia_burn_tx_hash": "0x02995d496260ec2b1355248912777a56a84158b2cc972d615c739b5eac71e117",
+      "source_domain": 0,
+      "destination_domain": 27,
+      "action": "Split_80_20_ClaimableCredit",
+      "claimable_total_after_stroops_7": "199980",
+      "fallback_used": true,
+      "stellar_explorer_url": "https://stellar.expert/explorer/testnet/tx/8b2ada5bb089e7537e1d4ed90e27dcd50bf7fa2b03170ae686a8fb7e6aace97d",
+      "eth_explorer_url": "https://sepolia.etherscan.io/tx/0x02995d496260ec2b1355248912777a56a84158b2cc972d615c739b5eac71e117"
+    },
+    "roundtrip_passkey_stellar_to_sepolia_mint": {
+      "smart_account_c": "CAC32GQQ2VLUU3VQM5XN6MYB3WFEXAXXEN3WIZL24JCFKT2QIN77CQWC",
+      "stellar_bridge_out_tx_hash": "ff3fc46a6a7f25011dc4495e35fffaf6d3a20c8abd855abd57552d1484fe06d5",
+      "sepolia_receive_message_tx_hash": "0xe095dd066dbecb4e488c4c3f6d7cdac076519b3831296a5694a7b6c5c0da1224",
+      "sepolia_block": 12378189,
+      "stellar_explorer_url": "https://stellar.expert/explorer/testnet/tx/ff3fc46a6a7f25011dc4495e35fffaf6d3a20c8abd855abd57552d1484fe06d5",
+      "eth_explorer_url": "https://sepolia.etherscan.io/tx/0xe095dd066dbecb4e488c4c3f6d7cdac076519b3831296a5694a7b6c5c0da1224"
+    },
     "execute_landing_eth_sepolia_to_testnet": {
       "stellar_tx_hash": "7d2c55204b2e4ce04a1f272a9578e86a194f94d245f8a3de7478de91bb0451ec",
       "eth_sepolia_approve_tx_hash": "0x6790419aaa7ca4b780e3ff998e20593ea44d1427c4e0b51b7f4a8f1574175f3f",
@@ -75,10 +94,11 @@
     }
   },
   "verified_stats_snapshot": {
-    "total_landings": 1,
-    "total_volume_in": "49995000",
-    "total_bridge_outs": 2,
-    "total_volume_out": "20000000",
-    "demo_vault_balance_of_admin": "49945000"
+    "total_landings": 5,
+    "total_volume_in": "55494450",
+    "total_bridge_outs": 5,
+    "total_volume_out": "50000000",
+    "claimable_total": "899910",
+    "demo_vault_total_deposits": "49945000"
   }
 }
