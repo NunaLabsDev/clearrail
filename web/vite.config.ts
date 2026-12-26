@@ -16,13 +16,9 @@ export default defineConfig({
             return "vendor-viem";
           }
           if (
-            id.includes("node_modules/@stellar/js-xdr") ||
-            id.includes("node_modules/js-xdr") ||
-            id.includes("@stellar/stellar-sdk/lib/esm/xdr/")
+            id.includes("node_modules/@stellar/") ||
+            id.includes("node_modules/js-xdr")
           ) {
-            return "vendor-stellar-xdr";
-          }
-          if (id.includes("node_modules/@stellar/")) {
             return "vendor-stellar";
           }
           if (id.includes("node_modules/zod/")) {
