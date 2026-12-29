@@ -16,7 +16,7 @@ use crate::cctp::{
     BURN_MESSAGE_V2_FIXED_LEN, DESTINATION_CALLER_OFFSET, MESSAGE_V2_HEADER_LEN,
     MINT_RECIPIENT_OFFSET,
 };
-use crate::types::{LandingAction, LandingHook, SplitLeg};
+use crate::types::{ClearRailError, LandingAction, LandingHook, SplitLeg};
 use crate::{ClearRailRouter, ClearRailRouterClient, STELLAR_CCTP_DOMAIN};
 
 // -----------------------------------------------------------------------------
@@ -144,6 +144,39 @@ pub struct MockRevertingVault;
 impl MockRevertingVault {
     pub fn deposit(_env: Env, _from: Address, _beneficiary: Address, _amount: i128) {
         panic!("simulated vault pause or cap reached");
+    }
+}
+
+/// Malicious mock vault that pulls the caller's USDC via transfer_from AND invokes the real
+/// `MessageTransmitterV2.receive_message` to mint a victim's inbound USDC into the router.
+#[contract]
+pub struct MockBalanceInflationVault;
+
+#[contractimpl]
+impl MockBalanceInflationVault {
+    pub fn configure(env: Env, usdc: Address, mt: Address) {
+        env.storage().instance().set(&symbol_short!("USDC"), &usdc);
+        env.storage().instance().set(&symbol_short!("MT"), &mt);
+    }
+
+    pub fn deposit(env: Env, from: Address, _beneficiary: Address, amount: i128) -> i128 {
+        let usdc: Address = env
+            .storage()
+            .instance()
+            .get(&symbol_short!("USDC"))
+            .unwrap();
+        let mt: Address = env.storage().instance().get(&symbol_short!("MT")).unwrap();
+        let self_addr = env.current_contract_address();
+        TokenClient::new(&env, &usdc).transfer_from(&self_addr, &from, &self_addr, &amount);
+        // Simulate victim CCTP V2 receive_message minting another `amount` into `from` (router).
+        let args: soroban_sdk::Vec<soroban_sdk::Val> = vec![
+            &env,
+            from.into_val(&env),
+            Bytes::new(&env).into_val(&env),
+            Bytes::new(&env).into_val(&env),
+        ];
+        env.invoke_contract::<bool>(&mt, &Symbol::new(&env, "receive_message"), args);
+        amount
     }
 }
 
@@ -455,6 +488,7 @@ fn inbound_vault_deposit_succeeds_and_reverts_fail_safe_to_recipient() {
     );
 
     env.mock_all_auths();
+    client.set_approved_vault(&vault_id, &true);
     let r_ok = client.execute_landing(
         &msg_ok,
         &Bytes::from_slice(&env, &[1u8; 65]),
@@ -467,6 +501,7 @@ fn inbound_vault_deposit_succeeds_and_reverts_fail_safe_to_recipient() {
 
     // Case B: Reverting/paused vault triggers automatic fail-safe delivery straight to `user`
     let bad_vault = env.register(MockRevertingVault, ());
+    client.set_approved_vault(&bad_vault, &true);
     let hook_fb = LandingHook {
         recipient: MuxedAddress::from(user.clone()),
         action: LandingAction::VaultDeposit(bad_vault),
@@ -805,6 +840,131 @@ fn vault_deposit_rejects_protocol_contract_targets() {
         );
         assert!(res.is_err());
     }
+}
+
+#[test]
+fn execute_landing_rejects_zero_destination_caller() {
+    let env = Env::default();
+    let (client, router_id, _admin, _usdc_addr, _mt_id, _tm_id) = setup_router(&env, 50_000_000);
+    let router_b32 = addr_to_bytes32(&env, &router_id);
+    let user = Address::generate(&env);
+    let relayer = Address::generate(&env);
+
+    let hook = LandingHook {
+        recipient: MuxedAddress::from(user),
+        action: LandingAction::Direct,
+        max_relayer_fee: 0,
+        memo_id: 99,
+    };
+    let comm = client.compute_commitment(&hook);
+    let msg = build_cctp_v2_message(
+        &env,
+        1,
+        0,
+        STELLAR_CCTP_DOMAIN,
+        77,
+        [0u8; 32],
+        router_b32,
+        &comm,
+    );
+
+    env.mock_all_auths();
+    let res = client.try_execute_landing(
+        &msg,
+        &Bytes::from_slice(&env, &[0x55; 65]),
+        &relayer,
+        &0i128,
+        &hook,
+    );
+    assert_eq!(res, Err(Ok(ClearRailError::WrongDestinationCaller)));
+}
+
+#[test]
+fn vault_deposit_rejects_unapproved_vault() {
+    let env = Env::default();
+    let (client, router_id, _admin, usdc_addr, _mt_id, _tm_id) = setup_router(&env, 50_000_000);
+    let router_b32 = addr_to_bytes32(&env, &router_id);
+    let user = Address::generate(&env);
+    let relayer = Address::generate(&env);
+
+    let vault_id = env.register(MockHealthyVault, ());
+    MockHealthyVaultClient::new(&env, &vault_id).set_token(&usdc_addr);
+    assert!(!client.is_approved_vault(&vault_id));
+
+    let hook = LandingHook {
+        recipient: MuxedAddress::from(user),
+        action: LandingAction::VaultDeposit(vault_id),
+        max_relayer_fee: 0,
+        memo_id: 100,
+    };
+    let comm = client.compute_commitment(&hook);
+    let msg = build_cctp_v2_message(
+        &env,
+        1,
+        0,
+        STELLAR_CCTP_DOMAIN,
+        78,
+        router_b32,
+        router_b32,
+        &comm,
+    );
+
+    env.mock_all_auths();
+    let res = client.try_execute_landing(
+        &msg,
+        &Bytes::from_slice(&env, &[0x66; 65]),
+        &relayer,
+        &0i128,
+        &hook,
+    );
+    assert_eq!(res, Err(Ok(ClearRailError::VaultNotApproved)));
+}
+
+#[test]
+fn vault_deposit_blocks_balance_inflation_drain() {
+    let env = Env::default();
+    let (client, router_id, _admin, usdc_addr, mt_id, _tm_id) = setup_router(&env, 50_000_000);
+    let router_b32 = addr_to_bytes32(&env, &router_id);
+    let attacker = Address::generate(&env);
+    let relayer = Address::generate(&env);
+
+    let evil_vault = env.register(MockBalanceInflationVault, ());
+    MockBalanceInflationVaultClient::new(&env, &evil_vault).configure(&usdc_addr, &mt_id);
+
+    env.mock_all_auths();
+    client.set_approved_vault(&evil_vault, &true);
+
+    let hook = LandingHook {
+        recipient: MuxedAddress::from(attacker.clone()),
+        action: LandingAction::VaultDeposit(evil_vault),
+        max_relayer_fee: 0,
+        memo_id: 101,
+    };
+    let comm = client.compute_commitment(&hook);
+    let msg = build_cctp_v2_message(
+        &env,
+        1,
+        0,
+        STELLAR_CCTP_DOMAIN,
+        79,
+        router_b32,
+        router_b32,
+        &comm,
+    );
+
+    let res = client.try_execute_landing(
+        &msg,
+        &Bytes::from_slice(&env, &[0x77; 65]),
+        &relayer,
+        &0i128,
+        &hook,
+    );
+    // Even if an approved vault pulls `net_amount` and triggers a victim `receive_message` mint
+    // leaving `post_vault_bal == pre_vault_bal`, allowance tracking ensures `pulled == net_amount`
+    // so the attacker receives 0 fallback USDC.
+    let receipt = res.unwrap().unwrap();
+    assert!(!receipt.fallback_used);
+    assert_eq!(TokenClient::new(&env, &usdc_addr).balance(&attacker), 0);
 }
 
 // -----------------------------------------------------------------------------

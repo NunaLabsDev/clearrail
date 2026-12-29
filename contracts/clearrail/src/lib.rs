@@ -209,6 +209,17 @@ fn compute_split_payouts(
     Ok((payouts, remainder))
 }
 
+fn is_approved_vault_internal(env: &Env, vault: &Address) -> bool {
+    let key = DataKey::ApprovedVault(vault.clone());
+    let approved: bool = env.storage().persistent().get(&key).unwrap_or(false);
+    if approved {
+        env.storage()
+            .persistent()
+            .extend_ttl(&key, TTL_THRESHOLD, TTL_EXTEND_TO);
+    }
+    approved
+}
+
 #[contractimpl]
 impl ClearRailRouter {
     /// Initializes ClearRailRouter atomically with official Circle CCTP V2 Stellar contracts.
@@ -263,13 +274,36 @@ impl ClearRailRouter {
         Ok(())
     }
 
+    /// Admin-only allowlist management for composable `LandingAction::VaultDeposit` targets.
+    pub fn set_approved_vault(
+        env: Env,
+        vault: Address,
+        approved: bool,
+    ) -> Result<(), ClearRailError> {
+        require_admin(&env)?;
+        let key = DataKey::ApprovedVault(vault);
+        if approved {
+            env.storage().persistent().set(&key, &true);
+            env.storage()
+                .persistent()
+                .extend_ttl(&key, TTL_THRESHOLD, TTL_EXTEND_TO);
+        } else {
+            env.storage().persistent().remove(&key);
+        }
+        Ok(())
+    }
+
+    pub fn is_approved_vault(env: Env, vault: Address) -> bool {
+        is_approved_vault_internal(&env, &vault)
+    }
+
     // -------------------------------------------------------------------------
     // Core Cross-Chain Inbound Settlement (Circle CCTP V2 -> Atomic Stellar Hook)
     // -------------------------------------------------------------------------
 
     /// Settles an inbound Circle CCTP V2 Fast/Standard Transfer atomically on Stellar:
     /// 1. Parses the CCTP V2 wire message and checks `version == 1`, `destination_domain == 27`,
-    ///    `mint_recipient == self`, and `destination_caller` (`0` or `self`).
+    ///    `mint_recipient == self`, and `destination_caller == self` (never `0`).
     /// 2. Verifies the 36-byte `CRV1 || sha256(hook)` commitment embedded in `hookData`.
     /// 3. Invokes `MessageTransmitterV2.receive_message(self, message, attestation)` and measures
     ///    exact newly minted USDC stroops.
@@ -293,7 +327,6 @@ impl ClearRailRouter {
 
         let self_addr = env.current_contract_address();
         let self_bytes32 = contract_bytes32(&env, &self_addr)?;
-        let zero_bytes32 = BytesN::from_array(&env, &[0u8; 32]);
 
         // Step 1: Parse CCTP V2 message & verify version, domain, recipient, caller & replay status
         let parsed = parse_cctp_v2_message(&env, &message)?;
@@ -306,7 +339,7 @@ impl ClearRailRouter {
         if parsed.mint_recipient != self_bytes32 {
             return Err(ClearRailError::WrongMintRecipient);
         }
-        if parsed.destination_caller != zero_bytes32 && parsed.destination_caller != self_bytes32 {
+        if parsed.destination_caller != self_bytes32 {
             return Err(ClearRailError::WrongDestinationCaller);
         }
         let receipt_key = DataKey::Receipt(parsed.source_domain, parsed.nonce.clone());
@@ -367,6 +400,7 @@ impl ClearRailRouter {
         // Step 5: Execute composable post-mint action atomically (non-custodial & fail-safe)
         let recipient_addr = hook.recipient.address();
         let muxed_id = hook.recipient.id();
+        let settled_at = env.ledger().timestamp();
         let mut fallback_used = false;
         match &hook.action {
             LandingAction::Direct => {
@@ -413,6 +447,31 @@ impl ClearRailRouter {
                 {
                     return Err(ClearRailError::InvalidHookParams);
                 }
+                if !is_approved_vault_internal(&env, vault_addr) {
+                    return Err(ClearRailError::VaultNotApproved);
+                }
+
+                // CEI: persist receipt marker before invoking external vault contract.
+                let pending_receipt = LandingReceipt {
+                    source_domain: parsed.source_domain,
+                    nonce: parsed.nonce.clone(),
+                    recipient: recipient_addr.clone(),
+                    muxed_id,
+                    relayer: relayer.clone(),
+                    minted_amount,
+                    relayer_fee,
+                    net_amount,
+                    memo_id: hook.memo_id,
+                    fallback_used: false,
+                    settled_at,
+                };
+                env.storage()
+                    .persistent()
+                    .set(&receipt_key, &pending_receipt);
+                env.storage()
+                    .persistent()
+                    .extend_ttl(&receipt_key, TTL_THRESHOLD, TTL_EXTEND_TO);
+
                 let pre_vault_bal = usdc.balance(&self_addr);
                 let live_until = env.ledger().sequence().saturating_add(10);
                 usdc.approve(&self_addr, vault_addr, &net_amount, &live_until);
@@ -430,11 +489,17 @@ impl ClearRailRouter {
                     dep_args,
                 );
 
-                // Always clear residual approval back to 0 immediately.
+                // Measure actual allowance spent before clearing residual approval back to 0.
+                let remaining_allowance = usdc.allowance(&self_addr, vault_addr);
+                let allowance_spent = net_amount.saturating_sub(remaining_allowance);
                 usdc.approve(&self_addr, vault_addr, &0i128, &live_until);
 
                 let post_vault_bal = usdc.balance(&self_addr);
-                let pulled = pre_vault_bal.saturating_sub(post_vault_bal);
+                if post_vault_bal > pre_vault_bal {
+                    return Err(ClearRailError::InvalidVaultBalanceDelta);
+                }
+                let bal_pulled = pre_vault_bal.saturating_sub(post_vault_bal);
+                let pulled = core::cmp::max(bal_pulled, allowance_spent).min(net_amount);
                 if vault_res.is_err() || pulled < net_amount {
                     let remaining = net_amount.saturating_sub(pulled);
                     if remaining > 0 {
@@ -452,7 +517,6 @@ impl ClearRailRouter {
         }
 
         // Step 6: Persist immutable receipt + update stats + emit event
-        let settled_at = env.ledger().timestamp();
         let receipt = LandingReceipt {
             source_domain: parsed.source_domain,
             nonce: parsed.nonce.clone(),

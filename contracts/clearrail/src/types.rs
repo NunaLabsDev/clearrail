@@ -102,6 +102,7 @@ pub enum DataKey {
     Receipt(u32, BytesN<32>),
     ClaimableCredit(Address),
     ClaimableTotal,
+    ApprovedVault(Address),
 }
 
 /// Typed contract errors.
@@ -128,4 +129,6 @@ pub enum ClearRailError {
     WrongDestinationCaller = 17,
     NothingToClaim = 18,
     InsufficientUnallocatedBalance = 19,
+    VaultNotApproved = 20,
+    InvalidVaultBalanceDelta = 21,
 }
