@@ -685,7 +685,7 @@ export async function fetchClaimableBalance(
   env: AppEnv,
   ownerAddress: string,
 ): Promise<bigint> {
-  const raw = await simulateRead(env, "claimable_balance", [
+  const raw = await simulateRead(env, "get_claimable_credit", [
     new Address(ownerAddress).toScVal(),
   ]);
   return toBigInt(raw);

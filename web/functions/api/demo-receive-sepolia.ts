@@ -12,6 +12,23 @@ const SEPOLIA_RPC_URL = "https://ethereum-sepolia-rpc.publicnode.com";
 const MESSAGE_TRANSMITTER_ABI = parseAbi([
   "function receiveMessage(bytes message, bytes attestation) returns (bool)",
 ]);
+const COOLDOWN_MS = 8_000;
+let lastReceiveMs = 0;
+
+function isAllowedDemoOrigin(request: Request): boolean {
+  const raw = request.headers.get("Origin") ?? request.headers.get("Referer");
+  if (!raw) return true;
+  try {
+    const parsed = new URL(raw);
+    return (
+      parsed.origin === "https://clearrail.pages.dev" ||
+      parsed.hostname === "localhost" ||
+      parsed.hostname === "127.0.0.1"
+    );
+  } catch {
+    return false;
+  }
+}
 
 function jsonResponse(body: unknown, status: number): Response {
   return new Response(JSON.stringify(body), {
@@ -36,10 +53,20 @@ export const onRequestPost = async (context: {
   request: Request;
   env: DemoReceiveEnv;
 }): Promise<Response> => {
+  if (!isAllowedDemoOrigin(context.request)) {
+    return jsonResponse({ ok: false, error: "Forbidden origin." }, 403);
+  }
   if (!context.env.SEPOLIA_DEMO_KEY) {
     return jsonResponse(
       { ok: false, error: "Server-side Sepolia demo signer is not configured." },
       503,
+    );
+  }
+  const now = Date.now();
+  if (now - lastReceiveMs < COOLDOWN_MS) {
+    return jsonResponse(
+      { ok: false, error: "Please wait a few seconds between live Sepolia receive requests." },
+      429,
     );
   }
 
@@ -84,6 +111,7 @@ export const onRequestPost = async (context: {
       transport: http(SEPOLIA_RPC_URL),
     });
 
+    lastReceiveMs = Date.now();
     const mintTxHash = await walletClient.writeContract({
       address: SEPOLIA_MESSAGE_TRANSMITTER_V2,
       abi: MESSAGE_TRANSMITTER_ABI,

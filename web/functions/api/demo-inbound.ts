@@ -27,6 +27,21 @@ const TOKEN_MESSENGER_ABI = parseAbi([
 
 let lastBurnMs = 0;
 
+function isAllowedDemoOrigin(request: Request): boolean {
+  const raw = request.headers.get("Origin") ?? request.headers.get("Referer");
+  if (!raw) return true;
+  try {
+    const parsed = new URL(raw);
+    return (
+      parsed.origin === "https://clearrail.pages.dev" ||
+      parsed.hostname === "localhost" ||
+      parsed.hostname === "127.0.0.1"
+    );
+  } catch {
+    return false;
+  }
+}
+
 function jsonResponse(body: unknown, status: number): Response {
   return new Response(JSON.stringify(body), {
     status,
@@ -50,6 +65,9 @@ export const onRequestPost = async (context: {
   request: Request;
   env: DemoInboundEnv;
 }): Promise<Response> => {
+  if (!isAllowedDemoOrigin(context.request)) {
+    return jsonResponse({ ok: false, error: "Forbidden origin." }, 403);
+  }
   if (!context.env.SEPOLIA_DEMO_KEY) {
     return jsonResponse(
       { ok: false, error: "Server-side Sepolia demo signer is not configured." },
